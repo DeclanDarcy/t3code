@@ -55,7 +55,7 @@ Every hand-written upstream edit outside `packages/orchestration-bridge/` (exclu
 
 ## Regenerated, not hand-merged
 
-JSON catalogs cannot carry `// orchestration-bridge seam` markers. They are regenerated via `vp run i18n:generate` (with translations for the 5 new keys added to the 10 non-English locales) and verified by `vp run i18n:check`:
+JSON catalogs cannot carry `// orchestration-bridge seam` markers. The 5 new keys (`189870440dbf4cc9`, `e188e6015a3bd079`, `9af184d9a8844495`, `f402d7268a343647`, `4bd42943d1cba8dc`) were extracted via `vp run i18n:generate` and appended together at the end of each catalog while preserving upstream key order byte-for-byte (`+6/-1` lines per file vs `o-b2`) so rebases conflict only at the tail, and verified with `vp run i18n:check`:
 
 - `apps/web/src/i18n/translations/en.json`
 - `apps/web/src/i18n/translations/de.json`
