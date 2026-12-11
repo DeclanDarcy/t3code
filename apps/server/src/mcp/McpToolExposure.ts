@@ -1,4 +1,5 @@
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
+// orchestration-bridge seam
 import type * as OrchestrationBridgePolicy from "@t3tools/orchestration-bridge/policy";
 import { filterSearchTools } from "@t3tools/orchestration-bridge/visibility";
 import * as Context from "effect/Context";
@@ -82,7 +83,7 @@ const utf8Bytes = (value: unknown): number => {
 export const make = (
   tools: () => ReadonlyArray<SearchableTool>,
   announceListChanged: () => Effect.Effect<void>,
-  bridgePolicy?: OrchestrationBridgePolicy.OrchestrationBridgePolicy["Service"],
+  bridgePolicy?: OrchestrationBridgePolicy.OrchestrationBridgePolicy["Service"], // orchestration-bridge seam
 ) => {
   const loaded = new Map<string, Set<string>>();
   const load = (providerSessionId: string, names: ReadonlyArray<string>) => {

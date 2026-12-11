@@ -43,7 +43,6 @@ import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
@@ -134,6 +133,7 @@ import * as OrchestrationBridgeLaunch from "@t3tools/orchestration-bridge/launch
 import * as OrchestrationBridgePolicy from "@t3tools/orchestration-bridge/policy";
 import * as OrchestrationBridgeVisibility from "@t3tools/orchestration-bridge/visibility";
 import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../orchestration-v2/runOutput.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
@@ -1942,7 +1942,7 @@ const layerToolExposure = Layer.effect(
           isEnabled: () => isToolRegistrationEnabled(annotations),
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
-      bridgePolicy,
+      bridgePolicy, // orchestration-bridge seam
     );
   }),
 );
@@ -1955,6 +1955,7 @@ const isMcpInternalError = Schema.is(McpSchema.InternalError);
  */
 const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* () {
   const server = yield* McpServer.McpServer;
+  // orchestration-bridge seam
   const bridgePolicy = yield* Effect.serviceOption(
     OrchestrationBridgePolicy.OrchestrationBridgePolicy,
   );
@@ -1994,7 +1995,6 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             }),
           );
         }
-        const callingThreadId = invocation.thread.threadId;
         const record =
           typeof payload === "object" && payload !== null && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
@@ -2054,7 +2054,11 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
                       isToolRegistrationEnabled(candidate.annotations, client.initializePayload) &&
                       // orchestration-bridge seam
                       (Option.isNone(bridgePolicy) ||
-                        bridgePolicy.value.isToolAllowedForThreadSync(callingThreadId, name)),
+                        invocation.thread === undefined ||
+                        bridgePolicy.value.isToolAllowedForThreadSync(
+                          invocation.thread.threadId,
+                          name,
+                        )),
                   );
                   if (entry !== undefined) {
                     return Effect.succeed(

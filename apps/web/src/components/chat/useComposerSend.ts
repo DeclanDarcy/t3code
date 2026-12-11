@@ -1687,6 +1687,7 @@ export function useComposerSend(input: ComposerSendInput) {
                 : {
                     existingThread: {
                       projectId: activeProject.id,
+                      // orchestration-bridge seam
                       title: isLocalDraftThread ? title : activeThread.title,
                     },
                   }),
