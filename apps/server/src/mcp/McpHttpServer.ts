@@ -129,8 +129,20 @@ import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 // orchestration-bridge seam
+import * as Digest from "effect/crypto/Digest";
+import * as OrchestrationBridgeLaunch from "@t3tools/orchestration-bridge/launch";
 import * as OrchestrationBridgePolicy from "@t3tools/orchestration-bridge/policy";
 import * as OrchestrationBridgeVisibility from "@t3tools/orchestration-bridge/visibility";
+import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
+import { outputRequestProblem } from "../orchestration-v2/runOutput.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as DelegatedTaskModes from "./delegatedTaskModes.ts";
+import * as ThreadAccess from "./threadAccess.ts";
 
 const mcpResourceMetadataUrl = (request: HttpServerRequest.HttpServerRequest) =>
   requestUrl(request).pipe(
@@ -1669,6 +1681,209 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+// orchestration-bridge seam
+const OrchestrationBridgeToolkit = OrchestrationBridgeLaunch.makeOrchestrationBridgeToolkit({
+  enabledWhen: McpInvocationContext.hiddenFromThreads,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ProjectService.ProjectService,
+    ServerSettings.ServerSettingsService,
+    SecureRandom.SecureRandom,
+    ThreadLaunchService.ThreadLaunchService,
+    ManagedProjectFolders.ManagedProjectFolders,
+    GitVcsDriver.GitVcsDriver,
+    FileSystem.FileSystem,
+    ServerConfig.ServerConfig,
+    ProviderRegistry.ProviderRegistry,
+    DocumentText.DocumentText,
+    Digest.Digest,
+  ],
+});
+
+const isOrchestrationLaunchAboveCeiling = Schema.is(
+  Orchestrator.OrchestratorRuntimeModeAboveCeilingError,
+);
+
+export const layerOrchestrationBridgeToolkit = toolkitRegistration(
+  OrchestrationBridgeToolkit,
+  McpToolAccess.toLayer(
+    OrchestrationBridgeToolkit,
+    Effect.map(
+      Effect.serviceOption(OrchestrationBridgePolicy.OrchestrationBridgePolicy),
+      (bridgePolicy) => ({
+        orchestration_thread_launch: McpToolAccess.startsThreads(
+          (input) => input,
+          (input, modes) =>
+            Effect.gen(function* () {
+              const scope = yield* McpInvocationContext.McpInvocationContext;
+              const context = yield* ThreadAccess.readCaller();
+              const projects = yield* ProjectService.ProjectService;
+              const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
+              const settings = yield* ServerSettings.ServerSettingsService;
+              const registry = yield* ProviderRegistry.ProviderRegistry;
+              const git = yield* GitVcsDriver.GitVcsDriver;
+              const launches = yield* ThreadLaunchService.ThreadLaunchService;
+              const launchServices = yield* Effect.context<
+                | SecureRandom.SecureRandom
+                | ThreadLaunchService.ThreadLaunchService
+                | ServerConfig.ServerConfig
+                | FileSystem.FileSystem
+                | DocumentText.DocumentText
+              >();
+              return yield* OrchestrationBridgeLaunch.executeOrchestrationThreadLaunch(
+                input,
+                modes,
+                {
+                  isThreadCaller: scope.thread !== undefined,
+                  requestNamespace: scope.requestNamespace,
+                  callerRuntimeModeCeiling: context.limits.runtimeMode,
+                  newCommandId: () =>
+                    ThreadAccess.newCommandId().pipe(Effect.provide(launchServices)),
+                  ensureScratchProject: () =>
+                    managedFolders.ensureScratchProject.pipe(
+                      Effect.mapError(
+                        (error) =>
+                          new OrchestratorMcpFailure({
+                            code: "orchestration_error",
+                            message: error.message,
+                          }),
+                      ),
+                    ),
+                  getProject: (projectId) =>
+                    projects.getById(projectId).pipe(Effect.mapError(ThreadAccess.unavailable)),
+                  workspaceScanDirectory: (cwd) => projects.workspaceScanDirectory(cwd),
+                  getThreadShell: (threadId) =>
+                    context.threads
+                      .getThreadShell(threadId)
+                      .pipe(Effect.mapError(ThreadAccess.unavailable)),
+                  getSettings: () =>
+                    settings.getSettings.pipe(Effect.mapError(ThreadAccess.unavailable)),
+                  getProviders: () => registry.getProviders,
+                  refreshWorkspaceSnapshot: (params) => registry.refreshWorkspaceSnapshot(params),
+                  validateModelSelection: Effect.fn(
+                    "McpHttpServer.validateOrchestrationModelSelection",
+                  )(function* ({ providers, cwd, requestedSelection, callerRuntimeMode }) {
+                    const provider = OrchestratorMcpService.withWorkspaceModels(
+                      providers,
+                      cwd,
+                    ).find((candidate) => candidate.instanceId === requestedSelection.instanceId);
+                    yield* DelegatedTaskModes.refuseAgentModePick({
+                      callerRuntimeMode,
+                      picked: requestedSelection.options,
+                      descriptors: DelegatedTaskModes.providerOptionDescriptors(provider),
+                      held: undefined,
+                    });
+                    if (provider === undefined) return requestedSelection;
+                    const optionCatalogModel = OrchestratorMcpService.modelCatalogSwitchedByOptions(
+                      provider,
+                      requestedSelection.model,
+                      requestedSelection.options,
+                    );
+                    if (optionCatalogModel === undefined) {
+                      yield* OrchestratorMcpService.requireAdvertisedModel(
+                        provider,
+                        requestedSelection.model,
+                      );
+                    }
+                    const options = yield* OrchestratorMcpService.validateModelOptions(
+                      provider,
+                      requestedSelection.model,
+                      requestedSelection.options,
+                      optionCatalogModel,
+                    );
+                    return options === undefined || options === requestedSelection.options
+                      ? requestedSelection
+                      : { ...requestedSelection, options };
+                  }),
+                  resolveRuntimeMode: (ceiling, requested, provider) =>
+                    DelegatedTaskModes.resolveRuntimeMode(ceiling, requested, provider),
+                  checkWorktreeBase: ({ projectId, workspaceStrategy }) =>
+                    launches.checkWorktreeBase({ projectId, workspaceStrategy }).pipe(
+                      Effect.mapError(
+                        (error) =>
+                          new OrchestratorMcpFailure({
+                            code: "invalid_request",
+                            message: `${error.message} No thread was created.`,
+                          }),
+                      ),
+                    ),
+                  listWorktreePaths: (workspaceRoot) =>
+                    git
+                      .listWorktreePaths(workspaceRoot)
+                      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => [])),
+                  runGit: (cwd, args) =>
+                    git
+                      .execute({
+                        operation: "orchestrationBridge.defaultWorktreeStrategy",
+                        cwd,
+                        args,
+                        allowNonZeroExit: true,
+                        timeoutMs: 5_000,
+                      })
+                      .pipe(Effect.orElseSucceed(() => null)),
+                  checkOutputSchema: (schema, message) => outputRequestProblem(schema, message),
+                  isPendingUpload: (attachment) =>
+                    AttachmentClaims.attachmentIsPendingUpload(attachment),
+                  launchThread: (stepInput) =>
+                    ThreadMessageIntake.launchThread({
+                      ...stepInput,
+                      createdBy: "agent",
+                      creationSource: "mcp",
+                    }).pipe(
+                      Effect.provide(launchServices),
+                      Effect.mapError((error) => {
+                        if (error._tag === "AttachmentClaimError") {
+                          return new OrchestratorMcpFailure({
+                            code: "orchestration_error",
+                            message: error.message,
+                          });
+                        }
+                        if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
+                          return new OrchestratorMcpFailure({
+                            code: "invalid_request",
+                            message: error.message,
+                          });
+                        }
+                        if (
+                          error._tag === "ThreadLaunchError" &&
+                          isOrchestrationLaunchAboveCeiling(error.cause)
+                        ) {
+                          return new OrchestratorMcpFailure({
+                            code: "invalid_request",
+                            message: error.cause.message,
+                          });
+                        }
+                        return ThreadAccess.unavailable();
+                      }),
+                    ),
+                  setThreadTag: ({ commandId, threadId, tag, tagged }) =>
+                    context.threads
+                      .dispatch({
+                        type: "thread.tag.set",
+                        commandId,
+                        threadId,
+                        tag,
+                        tagged,
+                      })
+                      .pipe(Effect.asVoid, Effect.mapError(ThreadAccess.dispatchFailure)),
+                  recordThreadTags: (threadId, tags) => {
+                    if (Option.isSome(bridgePolicy)) {
+                      bridgePolicy.value.recordThreadTags(threadId, tags);
+                    }
+                  },
+                  threadLinkFor: (threadId, title) =>
+                    McpInvocationContext.threadLinkFor(scope, threadId, title),
+                },
+              );
+            }),
+          "stamped",
+        ),
+      }),
+    ),
+  ),
+);
+
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
@@ -1687,6 +1902,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerOrchestrationBridgeToolkit, // orchestration-bridge seam
 );
 
 const enabledWhenFallbackClient = {
@@ -1976,7 +2192,7 @@ export const layerOrchestrationBridgeVisibility = McpServer.visibility(
   { global: true },
 );
 
-const layerOrchestrationBridgeFromOrchestrator = OrchestrationBridgePolicy.layer.pipe(
+export const layerOrchestrationBridgeFromOrchestrator = OrchestrationBridgePolicy.layer.pipe(
   Layer.provide(
     OrchestrationBridgePolicy.layerThreadTagStoreFromSource(
       Effect.map(

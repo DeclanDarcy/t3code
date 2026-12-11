@@ -3,26 +3,63 @@ import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  CommandId,
   EnvironmentId,
   OrchestratorMcpFailure,
+  ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as OrchestrationBridgePolicy from "@t3tools/orchestration-bridge/policy";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { Tool, Toolkit } from "effect/ai";
 import { HttpBody, HttpClient, HttpRouter } from "effect/http";
 
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
+import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
+import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import { threadWorkspaceRoot } from "../project/threadWorkspaceRoot.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
@@ -464,6 +501,437 @@ it.live(
           policyEnv: { ORCHESTRATION_BRIDGE_POLICY: validPolicyPath },
           expectedReason: "unreadable_thread_tags",
         });
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const scopeForOutsideClient = (token: string): McpInvocationContext.McpInvocationScope => ({
+  environmentId: EnvironmentId.make("environment-bridge-test"),
+  requestNamespace: token,
+  thread: undefined,
+  client: {
+    sessionId: token,
+    label: "Orchestration Runner",
+    access: "full-access",
+  },
+  capabilities: new Set(["orchestration"] as const),
+  issuedAt: 1,
+});
+
+it.live(
+  "E9/E10/E11/E12: orchestration_thread_launch sets tags & overrides before first turn, inherits nothing, hides from threads, and launches on non-git folder",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bridge-launch-" });
+        const nonGitFolder = path.join(dir, "plain-project");
+        yield* fs.makeDirectory(nonGitFolder, { recursive: true });
+        yield* fs.writeFileString(path.join(nonGitFolder, "README.txt"), "non-git workspace\n");
+
+        const policyPath = path.join(dir, "policy.json");
+        yield* fs.writeFileString(
+          policyPath,
+          JSON.stringify({
+            version: 1,
+            roles: {
+              implementer: { t3Tools: [] },
+              watcher: { t3Tools: ["t3_thread_read"] },
+            },
+          }),
+        );
+
+        const codexInstance = ProviderInstanceId.make("codex");
+        const modelSelection = { instanceId: codexInstance, model: "gpt-5.1-codex" } as const;
+        const firstTurnResult = yield* Deferred.make<{
+          readonly threadId: ThreadId;
+          readonly listedNormal: ReadonlyArray<string>;
+          readonly listedProxy: ReadonlyArray<string>;
+        }>();
+        const dynamicThreadScopes = new Map<string, ReturnType<typeof scopeForThread>>();
+        let liveHttpClient: HttpClient.HttpClient | undefined;
+
+        const fakeAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+          instanceId: codexInstance,
+          driver: ProviderDriverKind.make("codex"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+          openSession: (openInput) =>
+            Effect.sync(() => {
+              const sessionId = openInput.providerSessionId;
+              const now = DateTime.nowUnsafe();
+              return {
+                instanceId: codexInstance,
+                driver: ProviderDriverKind.make("codex"),
+                providerSessionId: sessionId,
+                providerSession: {
+                  id: sessionId,
+                  driver: ProviderDriverKind.make("codex"),
+                  providerInstanceId: codexInstance,
+                  status: "ready",
+                  cwd: nonGitFolder,
+                  model: modelSelection.model,
+                  capabilities: CodexProviderCapabilitiesV2,
+                  extensionStatuses: [],
+                  createdAt: now,
+                  updatedAt: now,
+                  lastError: null,
+                },
+                events: Stream.never,
+                ensureThread: (ensureInput) =>
+                  Effect.succeed({
+                    id: ProviderThreadId.make(`provider-thread-${ensureInput.threadId}`),
+                    driver: ProviderDriverKind.make("codex"),
+                    providerInstanceId: codexInstance,
+                    providerSessionId: sessionId,
+                    appThreadId: ensureInput.threadId,
+                    ownerNodeId: null,
+                    nativeThreadRef: {
+                      driver: ProviderDriverKind.make("codex"),
+                      nativeId: `native-${ensureInput.threadId}`,
+                      strength: "strong" as const,
+                    },
+                    nativeConversationHeadRef: null,
+                    status: "idle" as const,
+                    firstRunOrdinal: null,
+                    lastRunOrdinal: null,
+                    handoffIds: [],
+                    forkedFrom: null,
+                    pendingBackgroundTasks: [],
+                    contextUsage: null,
+                    nativeMetadata: null,
+                    goal: null,
+                    createdAt: now,
+                    updatedAt: now,
+                  }),
+                resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+                startTurn: (turnInput) =>
+                  Effect.gen(function* () {
+                    const client = liveHttpClient!;
+                    const token = `turn1-${turnInput.threadId}`;
+                    dynamicThreadScopes.set(token, scopeForThread(token, turnInput.threadId));
+                    const normal = yield* openMcpSession(client, token);
+                    const proxy = yield* openMcpSession(client, token, "deferred-proxy");
+                    const listedNormal = yield* normal.listNames;
+                    const listedProxy = yield* proxy.listNames;
+                    yield* Deferred.succeed(firstTurnResult, {
+                      threadId: turnInput.threadId,
+                      listedNormal,
+                      listedProxy,
+                    });
+                  }).pipe(Effect.orDie),
+                steerTurn: () => Effect.void,
+                interruptTurn: () => Effect.void,
+                respondToRuntimeRequest: () => Effect.void,
+                readThreadSnapshot: () => Effect.die("unused"),
+                rollbackThread: () => Effect.die("unused"),
+                forkThread: () => Effect.die("unused"),
+              };
+            }),
+        };
+
+        const layerDatabase = SqlitePersistence.layerMemory;
+        const layerServerSettings = ServerSettings.layerTest({
+          mcpServers: {
+            "orchestration-implementer": {
+              transport: { type: "http", url: "http://127.0.0.1:49999/mcp" },
+              enabled: false,
+            },
+          },
+        });
+        const layerServerConfig = ServerConfig.layerTest(dir, { prefix: "t3-bridge-launch-cfg-" });
+        const layerNode = Layer.merge(NodeServices.layer, NodeCrypto.layer);
+        const layerBase = Layer.mergeAll(
+          layerDatabase,
+          layerServerSettings,
+          layerServerConfig,
+        ).pipe(Layer.provideMerge(layerNode));
+        const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+          { name: "orchestration-bridge-launch" },
+          ProviderAdapterRegistry.layerFromAdapters([fakeAdapter]),
+          { databaseLayer: layerDatabase, runEffectWorker: true },
+        );
+        const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
+        const layerThreadManagement = ThreadManagementService.layer.pipe(
+          Layer.provide(layerOrchestrator),
+          Layer.provide(layerServerSettings),
+          Layer.provide(layerReceipts),
+        );
+        const layerMetadata = Layer.merge(
+          Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+            resolve: () => Effect.succeed(null),
+          }),
+          Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+            invalidate: () => Effect.void,
+            resolvePath: () => Effect.succeed(null),
+          }),
+        );
+        const layerProjects = RuntimeLayer.layerProjectService.pipe(
+          Layer.provideMerge(ProjectEnrichmentService.layer),
+          Layer.provideMerge(WorkspacePaths.layer),
+          Layer.provideMerge(layerMetadata),
+          Layer.provide(layerBase),
+        );
+        const layerGit = GitVcsDriver.layer.pipe(
+          Layer.provide(
+            Layer.merge(VcsProcess.layer, layerServerConfig).pipe(
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        );
+        const layerLaunch = ThreadLaunchService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerOrchestrator,
+              layerThreadManagement,
+              layerReceipts,
+              layerProjects,
+              ProjectionStore.layer.pipe(
+                Layer.provide(NodeCrypto.layer),
+                Layer.provide(layerDatabase),
+              ),
+              IdAllocator.layer,
+              WorktreeSetupTracker.layer,
+              Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({
+                get: () => Effect.succeed(null),
+              }),
+              Layer.mock(TerminalManager.TerminalManager)({ close: () => Effect.void }),
+              Layer.mock(CheckpointStore.CheckpointStore)({
+                isGitRepository: () => Effect.succeed(false),
+              }),
+              Layer.mock(GitWorkflow.GitWorkflowService)({
+                currentBranch: () => Effect.succeed(null),
+              }),
+              Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
+                runForThread: () => Effect.succeed({ status: "no-script" as const }),
+              }),
+              Layer.mock(TextGeneration.TextGeneration)({}),
+              ProviderRegistryMock.layer([]),
+              Layer.mock(TaskFolders.TaskFolders)({ plan: () => Effect.succeed(null) }),
+              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                namedProjectsRoot: dir,
+                isScratchProject: () => Effect.succeed(false),
+                folderForThread: () => Effect.succeedNone,
+              }),
+            ).pipe(Layer.provideMerge(layerBase)),
+          ),
+        );
+
+        const probeToolkitLayer = McpHttpServer.toolkitRegistration(
+          PolicyTestToolkit,
+          McpToolAccess.toLayer(PolicyTestToolkit, {
+            t3_thread_list: McpToolAccess.reads(() => Effect.succeed({ tool: "t3_thread_list" })),
+            t3_thread_read: McpToolAccess.reads(() => Effect.succeed({ tool: "t3_thread_read" })),
+            t3_thread_send: McpToolAccess.reads(() => Effect.succeed({ tool: "t3_thread_send" })),
+            delegate_task: McpToolAccess.reads(() => Effect.succeed({ tool: "delegate_task" })),
+          }),
+        );
+
+        const bridgePolicyLayer = McpHttpServer.layerOrchestrationBridgeFromOrchestrator.pipe(
+          Layer.provide(
+            Layer.merge(
+              layerOrchestrator,
+              Layer.succeed(HostProcess.Environment, { ORCHESTRATION_BRIDGE_POLICY: policyPath }),
+            ).pipe(Layer.provideMerge(layerBase)),
+          ),
+        );
+
+        const sharedAppServices = Layer.mergeAll(
+          layerOrchestrator,
+          layerThreadManagement,
+          layerProjects,
+          layerLaunch,
+          layerGit,
+          ProviderRegistryMock.layer([]),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: dir,
+            isScratchProject: () => Effect.succeed(false),
+            folderForThread: () => Effect.succeedNone,
+          }),
+          DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
+        ).pipe(Layer.provideMerge(layerBase));
+
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            probeToolkitLayer,
+            McpHttpServer.layerOrchestrationBridgeToolkit,
+            McpHttpServer.layerToolSearch,
+            McpHttpServer.layerOrchestrationBridgeVisibility,
+          ).pipe(Layer.provide(bridgePolicyLayer)),
+        ).pipe(
+          Layer.provide(
+            Layer.merge(
+              Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+                resolve: (token) => Effect.succeed(dynamicThreadScopes.get(token)),
+              }),
+              Layer.succeed(McpHttpServer.McpClientAuthenticator, {
+                authenticate: (request) =>
+                  Effect.succeed(
+                    request.headers.authorization === "Bearer outside"
+                      ? scopeForOutsideClient("outside")
+                      : undefined,
+                  ),
+              }),
+            ),
+          ),
+        );
+
+        const runtimeLayer = HttpRouter.serve(serverLayer, {
+          disableListenLog: true,
+          disableLogger: true,
+        }).pipe(
+          Layer.provideMerge(sharedAppServices),
+          Layer.provideMerge(NodeHttpServer.layerTest),
+        );
+
+        const runtimeContext = yield* Layer.build(runtimeLayer);
+        const httpClient = yield* HttpClient.HttpClient.pipe(Effect.provide(runtimeContext));
+        liveHttpClient = httpClient;
+        const projects = yield* ProjectService.ProjectService.pipe(Effect.provide(runtimeContext));
+        const threads = yield* ThreadManagementService.ThreadManagementService.pipe(
+          Effect.provide(runtimeContext),
+        );
+
+        // Register a plain non-git temp folder as a project (E12 input).
+        const project = yield* projects.create({
+          commandId: CommandId.make("cmd-create-non-git-project"),
+          projectId: ProjectId.make("project:plain-non-git"),
+          title: "Plain Non-Git Project",
+          workspaceRoot: nonGitFolder,
+          defaultModelSelection: modelSelection,
+        });
+
+        const outsideSession = yield* openMcpSession(httpClient, "outside");
+        const outsideTools = yield* outsideSession.listNames;
+        expect(outsideTools).toContain("orchestration_thread_launch");
+
+        // E9 + E12: launch implementer thread with extra tag, explicit toolOverrides, message, and root strategy on non-git folder.
+        const e9Response = yield* outsideSession.call("orchestration_thread_launch", {
+          projectId: project.id,
+          title: "Implement feature",
+          role: "implementer",
+          tags: ["orchestration-session:s1"],
+          toolOverrides: { mcpServers: { "orchestration-implementer": true } },
+          workspaceStrategy: { type: "root" },
+          modelSelection,
+          message: "Start implementing.",
+        });
+        expect(e9Response.error).toBeUndefined();
+        expect(e9Response.result?.isError).not.toBe(true);
+        const e9Payload = e9Response.result?.structuredContent as {
+          readonly threadId: ThreadId;
+          readonly projectId: ProjectId;
+          readonly runId: string | null;
+        };
+        expect(e9Payload.projectId).toBe(project.id);
+        expect(e9Payload.runId).not.toBeNull();
+
+        // Wait until EffectWorker dispatches turn 1 and the adapter queries tools/list during turn 1.
+        const turn1 = yield* Deferred.await(firstTurnResult);
+        expect(turn1.threadId).toBe(e9Payload.threadId);
+        expect(turn1.listedNormal).toEqual([]);
+        expect(turn1.listedProxy).toEqual([]);
+
+        // Verify E9: exact tags and exact toolOverrides read back from orchestration state.
+        const e9Shell = yield* threads.getThreadShell(e9Payload.threadId);
+        expect(e9Shell?.tags).toEqual([
+          "orchestration",
+          "orchestration-role:implementer",
+          "orchestration-session:s1",
+        ]);
+        expect(e9Shell?.toolOverrides).toEqual({
+          mcpServers: { "orchestration-implementer": true },
+        });
+        // Verify E12: non-git temp folder with root strategy has worktreePath === null and workspace === nonGitFolder.
+        expect(e9Shell?.worktreePath).toBeNull();
+        const e9Workspace = yield* threadWorkspaceRoot(e9Payload.threadId).pipe(
+          Effect.provide(runtimeContext),
+        );
+        expect(e9Workspace).toBe(project.workspaceRoot);
+
+        // E10: launch with no toolOverrides -> thread has no toolOverrides.
+        const e10Response = yield* outsideSession.call("orchestration_thread_launch", {
+          projectId: project.id,
+          title: "Watch task",
+          role: "watcher",
+          workspaceStrategy: { type: "root" },
+          modelSelection,
+        });
+        expect(e10Response.error).toBeUndefined();
+        expect(e10Response.result?.isError).not.toBe(true);
+        const e10Payload = e10Response.result?.structuredContent as {
+          readonly threadId: ThreadId;
+          readonly runId: string | null;
+        };
+        expect(e10Payload.runId).toBeNull();
+        const e10Shell = yield* threads.getThreadShell(e10Payload.threadId);
+        expect(e10Shell?.tags).toEqual(["orchestration", "orchestration-role:watcher"]);
+        expect(e10Shell?.toolOverrides).toBeUndefined();
+
+        // E11: orchestration_thread_launch is hidden from and refused for both managed and unmanaged threads.
+        const unmanagedThreadId = ThreadId.make("thread-unmanaged-e11");
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd-create-unmanaged-e11"),
+          threadId: unmanagedThreadId,
+          projectId: project.id,
+          title: "Regular user thread",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        dynamicThreadScopes.set(
+          "watcher-thread",
+          scopeForThread("watcher-thread", e10Payload.threadId),
+        );
+        dynamicThreadScopes.set(
+          "unmanaged-thread",
+          scopeForThread("unmanaged-thread", unmanagedThreadId),
+        );
+
+        for (const token of ["watcher-thread", "unmanaged-thread"]) {
+          const threadSession = yield* openMcpSession(httpClient, token);
+          const listed = yield* threadSession.listNames;
+          expect(listed, token).not.toContain("orchestration_thread_launch");
+          const directCall = yield* threadSession.call("orchestration_thread_launch", {
+            projectId: project.id,
+            title: "Should fail",
+            role: "implementer",
+            modelSelection,
+          });
+          expect(directCall.error?.message, token).toContain(
+            "Tool 'orchestration_thread_launch' not found",
+          );
+          const proxySession = yield* openMcpSession(httpClient, token, "deferred-proxy");
+          const proxyCall = yield* proxySession.call("tool_call", {
+            name: "orchestration_thread_launch",
+            arguments: {
+              projectId: project.id,
+              title: "Should fail via proxy",
+              role: "implementer",
+              modelSelection,
+            },
+          });
+          expect(proxyCall.error?.message, token).toContain(
+            "Tool 'orchestration_thread_launch' not found",
+          );
+          const searchResult = yield* proxySession.call("tool_search", {
+            query: "orchestration",
+          });
+          const searchPayload = searchResult.result?.structuredContent as
+            | { readonly tools: ReadonlyArray<{ readonly name: string }> }
+            | undefined;
+          expect(
+            (searchPayload?.tools ?? []).map((tool) => tool.name),
+            token,
+          ).not.toContain("orchestration_thread_launch");
+        }
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
