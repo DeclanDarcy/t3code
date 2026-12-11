@@ -33,6 +33,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import { resolveThreadHeaderReference } from "@t3tools/orchestration-bridge/headers";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -47,6 +48,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpGateway from "../mcp/McpGateway.ts";
+import { expandEnvironmentReferences } from "../mcp/mcpEnvironmentReferences.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -965,6 +967,7 @@ function runBrowserAccessScenario(input: {
   readonly settingsUnreadable?: boolean;
   readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly projectMcpServers?: McpServerProjectOverrides;
+  readonly threadId?: ThreadId;
 }) {
   return Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -972,7 +975,8 @@ function runBrowserAccessScenario(input: {
       ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
     >([]);
     const projectId = ProjectId.make("project-provider-session-manager-browser-access");
-    const threadId = ThreadId.make("thread-provider-session-manager-browser-access");
+    const threadId =
+      input.threadId ?? ThreadId.make("thread-provider-session-manager-browser-access");
     const layerProjectService = Layer.mock(ProjectService.ProjectService)({
       getById: (requestedProjectId) =>
         Effect.succeed(
@@ -2629,6 +2633,112 @@ it.effect(
           },
         },
       ]);
+    }),
+);
+
+it.effect(
+  "E13: ProviderSessionManagerV2 expands ${T3CODE_THREAD_ID} per thread in HTTP MCP headers and preserves unset/default behavior without a thread id",
+  () =>
+    Effect.gen(function* () {
+      const mcpServers = {
+        orchestration: {
+          enabled: true,
+          transport: {
+            type: "http" as const,
+            url: "http://127.0.0.1:49999/mcp",
+            headers: [{ name: "X-Thread", value: "${T3CODE_THREAD_ID}", sensitive: false }],
+          },
+        },
+        "with-default": {
+          enabled: true,
+          transport: {
+            type: "http" as const,
+            url: "http://127.0.0.1:49998/mcp",
+            headers: [
+              { name: "X-Thread", value: "${T3CODE_THREAD_ID:-fallback-thread}", sensitive: false },
+            ],
+          },
+        },
+      };
+
+      const threadA = ThreadId.make("thread-a");
+      const threadB = ThreadId.make("thread-b");
+
+      const capturedA = yield* runBrowserAccessScenario({
+        enableAgentBrowserAccess: true,
+        projectOverride: true,
+        threadId: threadA,
+        mcpServers,
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {}),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+      const capturedB = yield* runBrowserAccessScenario({
+        enableAgentBrowserAccess: true,
+        projectOverride: true,
+        threadId: threadB,
+        mcpServers,
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {}),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+
+      assert.deepEqual(capturedA?.tools?.servers, [
+        {
+          name: "orchestration",
+          transport: {
+            type: "http",
+            url: "http://127.0.0.1:49999/mcp",
+            headers: [{ name: "X-Thread", value: "thread-a", sensitive: false }],
+          },
+        },
+        {
+          name: "with-default",
+          transport: {
+            type: "http",
+            url: "http://127.0.0.1:49998/mcp",
+            headers: [{ name: "X-Thread", value: "thread-a", sensitive: false }],
+          },
+        },
+      ]);
+      assert.deepEqual(capturedB?.tools?.servers, [
+        {
+          name: "orchestration",
+          transport: {
+            type: "http",
+            url: "http://127.0.0.1:49999/mcp",
+            headers: [{ name: "X-Thread", value: "thread-b", sensitive: false }],
+          },
+        },
+        {
+          name: "with-default",
+          transport: {
+            type: "http",
+            url: "http://127.0.0.1:49998/mcp",
+            headers: [{ name: "X-Thread", value: "thread-b", sensitive: false }],
+          },
+        },
+      ]);
+
+      // Without a thread id in scope, the server without a default is skipped (reported missing) and :-default applies.
+      const withoutThreadId = expandEnvironmentReferences(
+        [
+          { name: "orchestration", transport: mcpServers.orchestration.transport },
+          { name: "with-default", transport: mcpServers["with-default"].transport },
+        ],
+        (name) => resolveThreadHeaderReference(name, undefined),
+      );
+      assert.deepEqual(withoutThreadId.servers, [
+        {
+          name: "with-default",
+          transport: {
+            type: "http",
+            url: "http://127.0.0.1:49998/mcp",
+            headers: [{ name: "X-Thread", value: "fallback-thread", sensitive: false }],
+          },
+        },
+      ]);
+      assert.deepEqual(withoutThreadId.missing, ["orchestration T3CODE_THREAD_ID"]);
     }),
 );
 

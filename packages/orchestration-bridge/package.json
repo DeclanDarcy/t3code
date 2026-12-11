@@ -18,6 +18,10 @@
     "./launch": {
       "types": "./src/launch.ts",
       "import": "./src/launch.ts"
+    },
+    "./headers": {
+      "types": "./src/headers.ts",
+      "import": "./src/headers.ts"
     }
   },
   "scripts": {

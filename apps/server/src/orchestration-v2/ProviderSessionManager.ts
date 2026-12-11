@@ -1,4 +1,6 @@
 import { AgentScope } from "@t3tools/shared/AgentScope";
+// orchestration-bridge seam
+import { resolveThreadHeaderReference } from "@t3tools/orchestration-bridge/headers";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -510,7 +512,12 @@ export const layerWithOptions = (
         if (names.length === 0) return tools;
         const environment = yield* HostProcess.Environment;
         // Read each time, so a token rotated in the shell profile reaches the next session.
-        const unset = names.filter((name) => environment[name] === undefined);
+        // orchestration-bridge seam
+        const unset = names.filter(
+          (name) =>
+            resolveThreadHeaderReference(name, threadId) === undefined &&
+            environment[name] === undefined,
+        );
         const shell: Partial<Record<string, string>> =
           unset.length === 0 || Option.isNone(spawner)
             ? {}
@@ -519,7 +526,9 @@ export const layerWithOptions = (
               );
         const expanded = expandEnvironmentReferences(
           tools.servers,
-          (name) => environment[name] ?? shell[name],
+          // orchestration-bridge seam
+          (name) =>
+            resolveThreadHeaderReference(name, threadId) ?? environment[name] ?? shell[name],
         );
         if (expanded.missing.length > 0) {
           yield* Effect.logWarning("Left out MCP servers whose environment variables aren't set.", {
