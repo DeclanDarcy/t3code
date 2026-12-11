@@ -22,6 +22,10 @@
     "./headers": {
       "types": "./src/headers.ts",
       "import": "./src/headers.ts"
+    },
+    "./web": {
+      "types": "./src/web.ts",
+      "import": "./src/web.ts"
     }
   },
   "scripts": {

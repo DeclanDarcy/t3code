@@ -249,6 +249,7 @@ export interface FakeThread {
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
+  readonly tags?: OrchestrationV2ThreadShell["tags"];
   /** Makes this a thread a linked environment's agent started, delegated from that thread. */
   readonly linkOrigin?: OrchestrationV2ThreadShell["linkOrigin"];
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
@@ -302,6 +303,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
+    ...(thread.tags === undefined ? {} : { tags: thread.tags }),
     ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
     ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
     lineage: {
@@ -699,4 +701,12 @@ export function answerRpc(method: string, handler: (input: never) => unknown): D
       else delete handlers[method];
     },
   };
+}
+
+/** Updates server settings in the fake environment and publishes a fresh config snapshot. */
+export function updateFakeServerSettings(patch: Record<string, unknown>): ServerConfig["settings"] {
+  const nextSettings = { ...baseServerConfig.settings, ...patch } as ServerConfig["settings"];
+  baseServerConfig = { ...baseServerConfig, settings: nextSettings };
+  publishSnapshots();
+  return nextSettings;
 }

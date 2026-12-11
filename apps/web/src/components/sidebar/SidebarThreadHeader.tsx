@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { HistoryIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { EyeIcon, EyeOffIcon, HistoryIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -7,7 +7,13 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+// orchestration-bridge seam
+import {
+  hiddenThreadsToggleLabel,
+  THREAD_VISIBILITY_MENU_LABEL,
+} from "@t3tools/orchestration-bridge/web";
 
+import { usePrimarySettings, useUpdatePrimarySettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
@@ -52,6 +58,9 @@ export function SidebarThreadHeader({
 }: SidebarThreadHeaderProps) {
   const gt = useGT();
   const history = useSearchQueryHistoryStore();
+  // orchestration-bridge seam
+  const hideTaggedThreads = usePrimarySettings((settings) => settings.hideTaggedThreads);
+  const updatePrimarySettings = useUpdatePrimarySettings();
   const resultsVisible = isSearching && searchResultCount > 0;
   // Shrinking results can remove the active option; never leave aria-activedescendant pointing at it.
   const activeResultExists = resultsVisible && activeSearchResultIndex < searchResultCount;
@@ -125,6 +134,31 @@ export function SidebarThreadHeader({
             <XIcon className="size-3" />
           </Button>
         ) : null}
+        {/* // orchestration-bridge seam */}
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-micro"
+                variant="ghost-muted"
+                className="shrink-0"
+                aria-label={THREAD_VISIBILITY_MENU_LABEL}
+              />
+            }
+          >
+            {hideTaggedThreads ? <EyeOffIcon className="size-3" /> : <EyeIcon className="size-3" />}
+          </MenuTrigger>
+          <MenuPopup align="end">
+            <MenuItem
+              onClick={() => {
+                updatePrimarySettings({ hideTaggedThreads: !hideTaggedThreads });
+              }}
+            >
+              <MenuItemLabel>{hiddenThreadsToggleLabel(hideTaggedThreads)}</MenuItemLabel>
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
       </div>
       <div className="flex shrink-0 items-center">
         {hasProjects ? projectScope : null}
