@@ -39,6 +39,7 @@ import packageJson from "../../../package.json" with { type: "json" };
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
 import { ANTIGRAVITY_PLUGIN_MANIFEST_PATHS } from "../Drivers/AntigravitySkills.ts";
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
+import * as NodeFsP10 from "node:fs";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
@@ -107,13 +108,63 @@ export const antigravityAppendsSystemPrompt = (
   );
 };
 
+// P10 PROBE (temporary, branch p10-agy-meta; never merged): reads the case from
+// D:\orch-p10\p10\case.json on every session request and logs what was sent.
+const P10_DIR = "D:\\orch-p10\\p10";
+const p10Merge = (base: Record<string, unknown>, extra: Record<string, unknown>) => {
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(extra)) {
+    const prior = out[key];
+    out[key] =
+      Predicate.isObject(prior) && Predicate.isObject(value) && !Array.isArray(value)
+        ? p10Merge(prior as Record<string, unknown>, value as Record<string, unknown>)
+        : value;
+  }
+  return out;
+};
+const p10Log = (entry: Record<string, unknown>) => {
+  try {
+    NodeFsP10.appendFileSync(
+      `${P10_DIR}\\log.jsonl`,
+      `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`,
+    );
+  } catch {
+    // probe logging only
+  }
+};
+
 export function antigravitySessionMeta(
   initializeResult: EffectAcpSchema.InitializeResponse,
   systemPromptAppend?: string,
 ): EffectAcpSchema.NewSessionRequest["_meta"] | undefined {
-  return systemPromptAppend !== undefined && antigravityAppendsSystemPrompt(initializeResult)
-    ? { antigravity: { systemPrompt: { append: systemPromptAppend } } }
-    : undefined;
+  const base =
+    systemPromptAppend !== undefined && antigravityAppendsSystemPrompt(initializeResult)
+      ? { antigravity: { systemPrompt: { append: systemPromptAppend } } }
+      : undefined;
+  const init = {
+    agentInfo: initializeResult.agentInfo,
+    agentCapabilities: initializeResult.agentCapabilities,
+  };
+  if (systemPromptAppend === undefined) {
+    p10Log({ kind: "non-conversational", ...init, sentMeta: base ?? null });
+    return base;
+  }
+  try {
+    const cfg = JSON.parse(NodeFsP10.readFileSync(`${P10_DIR}\\case.json`, "utf8")) as {
+      case: string;
+      dropAppend?: boolean;
+      meta?: Record<string, unknown>;
+    };
+    const start: Record<string, unknown> = cfg.dropAppend === true ? {} : { ...(base ?? {}) };
+    const meta = p10Merge(start, cfg.meta ?? {});
+    p10Log({ kind: "session", case: cfg.case, ...init, sentMeta: meta });
+    return (Object.keys(meta).length > 0 ? meta : undefined) as
+      | EffectAcpSchema.NewSessionRequest["_meta"]
+      | undefined;
+  } catch (error) {
+    p10Log({ kind: "case-error", error: String(error), ...init, sentMeta: base ?? null });
+    return base;
+  }
 }
 
 export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(function* (

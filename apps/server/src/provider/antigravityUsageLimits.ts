@@ -29,6 +29,7 @@ import {
   resolveAntigravityCaBundle,
 } from "./antigravityAuthSupport.ts";
 import type { AntigravityInstallationError } from "./AntigravityInstallation.ts";
+import * as NodeFsP10Usage from "node:fs";
 
 /** The first release with `agy usage`. */
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
@@ -83,6 +84,15 @@ function antigravityUsageOutputToLimits(
     });
   }
   const windows: ServerProviderUsageWindow[] = [];
+  // P10 PROBE (temporary): log raw bucket fractions for the 4x-metering check.
+  try {
+    NodeFsP10Usage.appendFileSync(
+      "D:\\orch-p10\\p10\\usage.jsonl",
+      `${JSON.stringify({ ts: new Date().toISOString(), groups: decoded.value.command.data.groups })}\n`,
+    );
+  } catch {
+    // probe logging only
+  }
   for (const group of decoded.value.command.data.groups) {
     for (const bucket of group.buckets ?? []) {
       const fraction = bucket.remaining_fraction;
