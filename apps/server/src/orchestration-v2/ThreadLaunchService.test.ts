@@ -1246,6 +1246,55 @@ it.effect("launches a worktree request for Scratch at the root, in its own folde
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect(
+  "G10: reusing an existing empty Scratch thread allocates its own folder and keeps toolOverrides",
+  () => {
+    const harness = scratchHarness();
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threadId = ThreadId.make("thread:launch:scratch-reuse-owner");
+      const ownerOverrides = { mcpServers: { "orchestration-owner": true } };
+
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("command:create:scratch-reuse-owner"),
+        threadId,
+        projectId,
+        title: "Connected Scratch thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        toolOverrides: ownerOverrides,
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const launched = yield* launches.launch({
+        ...launchInput({
+          command: "command:launch:scratch-reuse-owner",
+          thread: threadId,
+          message: "Start connected Scratch turn",
+          workspace: { type: "root" },
+        }),
+        reuseExistingThread: true,
+      });
+
+      const settled = yield* preparationSettled(launched.threadId);
+      assert.equal(settled.thread.worktreePath, "/scratch/folder-1");
+      assert.deepEqual(settled.thread.toolOverrides, ownerOverrides);
+      assert.equal(settled.runs[0]?.status, "starting");
+      assert.deepEqual(settled.runs[0]?.workspacePreparation, {
+        type: "existing_worktree",
+        worktreePath: "/scratch/folder-1",
+      });
+      assert.deepEqual(harness.claimed, [threadId]);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
 it.effect.each([false])(
   "stores a non-Git scheduled task at the root and keeps worktrees elsewhere (Scratch: %s)",
   (scratch) => {

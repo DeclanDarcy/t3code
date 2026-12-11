@@ -248,13 +248,11 @@ import {
 import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
 import { ComposerContextPermissions } from "./ComposerContextPermissions";
 // orchestration-bridge seam
-import {
-  CONNECT_TO_ORCHESTRATION_LABEL,
-  hasOrchestrationOwnerServer,
-} from "@t3tools/orchestration-bridge/web";
+import { hasOrchestrationOwnerServer } from "@t3tools/orchestration-bridge/web";
 import { Link2Icon } from "lucide-react";
 import { ComposerControl } from "./chat/ComposerControl";
 import { ComposerContextLabel } from "./ComposerContextLabel";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
 import { isEditableFocused } from "../lib/editableFocus";
 import { hasPresentedActiveVoiceInput } from "../speech/voiceInputSession";
@@ -1022,8 +1020,11 @@ export default function ChatView(props: ChatViewProps) {
   >({});
   const orchestrationOwnerAvailable =
     !isServerThread && hasOrchestrationOwnerServer(settings.mcpServers);
+  const connectDisabledByMultiModel = multipleModelSelections !== null;
   const connectToOrchestration =
-    orchestrationOwnerAvailable && orchestrationConnectedByTarget[routeThreadKey] === true;
+    orchestrationOwnerAvailable &&
+    !connectDisabledByMultiModel &&
+    orchestrationConnectedByTarget[routeThreadKey] === true;
   const serverThreadProviders = serverThread
     ? (providersByEnvironment.get(serverThread.environmentId) ?? [])
     : [];
@@ -4528,25 +4529,39 @@ export default function ChatView(props: ChatViewProps) {
                                             />
                                             {/* // orchestration-bridge seam */}
                                             {orchestrationOwnerAvailable ? (
-                                              <ComposerControl
-                                                size="xs"
-                                                className="min-w-0 shrink-0"
-                                                aria-pressed={connectToOrchestration}
-                                                data-composer-context-control
-                                                onClick={() => {
-                                                  setOrchestrationConnectedByTarget((current) => ({
-                                                    ...current,
-                                                    [routeThreadKey]: !(
-                                                      current[routeThreadKey] === true
-                                                    ),
-                                                  }));
-                                                }}
+                                              <SharedTooltipTrigger
+                                                render={
+                                                  <span className="inline-flex min-w-0 shrink-0" />
+                                                }
+                                                label={gt`Unavailable when sending to multiple models; an owner thread is one conversation.`}
+                                                disabled={!connectDisabledByMultiModel}
                                               >
-                                                <Link2Icon aria-hidden="true" className="size-3" />
-                                                <ComposerContextLabel>
-                                                  {CONNECT_TO_ORCHESTRATION_LABEL}
-                                                </ComposerContextLabel>
-                                              </ComposerControl>
+                                                <ComposerControl
+                                                  size="xs"
+                                                  className="min-w-0 shrink-0"
+                                                  disabled={connectDisabledByMultiModel}
+                                                  aria-pressed={connectToOrchestration}
+                                                  data-composer-context-control
+                                                  onClick={() => {
+                                                    setOrchestrationConnectedByTarget(
+                                                      (current) => ({
+                                                        ...current,
+                                                        [routeThreadKey]: !(
+                                                          current[routeThreadKey] === true
+                                                        ),
+                                                      }),
+                                                    );
+                                                  }}
+                                                >
+                                                  <Link2Icon
+                                                    aria-hidden="true"
+                                                    className="size-3"
+                                                  />
+                                                  <ComposerContextLabel>
+                                                    {gt`Connect to Orchestration`}
+                                                  </ComposerContextLabel>
+                                                </ComposerControl>
+                                              </SharedTooltipTrigger>
                                             ) : null}
                                           </>
                                         ),

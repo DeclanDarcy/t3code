@@ -422,12 +422,6 @@ export function useComposerSend(input: ComposerSendInput) {
   const createThread = useOrchestrationCommand(threadEnvironment.create, {
     reportFailure: false,
   });
-  const setThreadGroup = useOrchestrationCommand(threadEnvironment.setGroup, {
-    reportFailure: false,
-  });
-  const setThreadToolOverrides = useOrchestrationCommand(threadEnvironment.setToolOverrides, {
-    reportFailure: false,
-  });
   const uploadThreadFeedback = useOrchestrationCommand(threadEnvironment.uploadFeedback, {
     reportFailure: false,
   });
@@ -1643,32 +1637,17 @@ export function useComposerSend(input: ComposerSendInput) {
           interactionMode: DEFAULT_INTERACTION_MODE,
           branch: activeThreadBranch,
           worktreePath: activeThread.worktreePath,
+          toolOverrides: orchestrationOwnerToolOverrides(),
+          ...(sendGroup ? { group: sendGroup } : {}),
         },
       });
       if (createResult._tag === "Failure") {
         failure = createResult;
-      } else {
-        if (sendGroup) {
-          await setThreadGroup({
-            environmentId,
-            input: { threadId: threadIdForSend, group: sendGroup },
-          });
-        }
-        const overridesResult = await setThreadToolOverrides({
-          environmentId,
-          input: {
-            threadId: threadIdForSend,
-            toolOverrides: orchestrationOwnerToolOverrides(),
-          },
-        });
-        if (overridesResult._tag === "Failure") {
-          failure = overridesResult;
-        }
       }
     }
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       const bootstrap =
-        (isLocalDraftThread && !connectOwnerForDraft) || baseBranchForWorktree
+        isLocalDraftThread || baseBranchForWorktree
           ? {
               ...(isLocalDraftThread && !connectOwnerForDraft
                 ? {
@@ -1689,6 +1668,13 @@ export function useComposerSend(input: ComposerSendInput) {
                       projectId: activeProject.id,
                       // orchestration-bridge seam
                       title: isLocalDraftThread ? title : activeThread.title,
+                      ...(connectOwnerForDraft
+                        ? {
+                            reuseForLaunch: true,
+                            branch: activeThreadBranch,
+                            worktreePath: activeThread.worktreePath,
+                          }
+                        : {}),
                     },
                   }),
               ...(baseBranchForWorktree

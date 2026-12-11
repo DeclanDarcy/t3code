@@ -13,6 +13,7 @@ import {
   ProviderSessionId,
   RunId,
   ThreadId,
+  type ThreadGroup,
   TurnItemId,
   WS_METHODS,
   type OrchestrationV2Command,
@@ -47,6 +48,7 @@ import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
+  createThread,
   forkSideChat,
   interruptThreadTurn,
   promoteQueuedRun,
@@ -1277,6 +1279,102 @@ describe("V2 environment commands", () => {
         expect(launches).toHaveLength(2);
         expect(launches[0]?.reuseExistingThread).toBe(true);
         expect(launches[1]?.reuseExistingThread).toBe(true);
+      }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect(
+    "forwards optional toolOverrides/group on createThread and supports reuseForLaunch root strategies in startThreadTurn",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const launches: OrchestrationV2ThreadLaunchInput[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          launches,
+        });
+        const ownerOverrides = { mcpServers: { "orchestration-owner": true } };
+        const group: ThreadGroup = { id: "group-owner", name: "Owner Group" };
+
+        yield* createThread({
+          commandId: CommandId.make("create-with-overrides"),
+          threadId: v2ThreadId,
+          projectId: v2Projection.thread.projectId,
+          title: "Owner thread",
+          modelSelection: v2Projection.thread.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "main",
+          worktreePath: null,
+          toolOverrides: ownerOverrides,
+          group,
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+        yield* startThreadTurn({
+          commandId: CommandId.make("launch-reuse-root-git"),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make("msg-reuse-git"),
+            role: "user",
+            text: "Start connected git turn",
+            attachments: [],
+          },
+          modelSelection: v2Projection.thread.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          bootstrap: {
+            existingThread: {
+              projectId: v2Projection.thread.projectId,
+              title: "Owner thread",
+              reuseForLaunch: true,
+              branch: "main",
+              worktreePath: null,
+            },
+          },
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+        yield* startThreadTurn({
+          commandId: CommandId.make("launch-reuse-root-scratch"),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make("msg-reuse-scratch"),
+            role: "user",
+            text: "Start connected scratch turn",
+            attachments: [],
+          },
+          modelSelection: v2Projection.thread.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          bootstrap: {
+            existingThread: {
+              projectId: v2Projection.thread.projectId,
+              title: "Scratch owner thread",
+              reuseForLaunch: true,
+              branch: null,
+              worktreePath: null,
+            },
+          },
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+        expect(commands).toHaveLength(1);
+        expect(commands[0]).toMatchObject({
+          type: "thread.create",
+          threadId: v2ThreadId,
+          toolOverrides: ownerOverrides,
+          group,
+        });
+        expect(launches).toHaveLength(2);
+        expect(launches[0]).toMatchObject({
+          threadId: v2ThreadId,
+          reuseExistingThread: true,
+          workspaceStrategy: { type: "root", branch: "main" },
+        });
+        expect(launches[1]).toMatchObject({
+          threadId: v2ThreadId,
+          reuseExistingThread: true,
+          workspaceStrategy: { type: "root" },
+        });
+        expect(launches[1]?.workspaceStrategy).not.toHaveProperty("branch");
       }).pipe(Effect.provide(layerTestRandom)),
   );
 });

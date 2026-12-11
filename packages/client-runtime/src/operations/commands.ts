@@ -105,6 +105,9 @@ export interface CreateThreadInput extends CommandMetadata {
   readonly interactionMode: ProviderInteractionMode;
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  // orchestration-bridge seam
+  readonly toolOverrides?: ThreadToolOverrides;
+  readonly group?: ThreadGroup;
 }
 
 export interface ThreadCommandInput extends CommandMetadata {
@@ -203,6 +206,10 @@ interface StartThreadBootstrap {
   readonly existingThread?: {
     readonly projectId: ProjectId;
     readonly title: string;
+    // orchestration-bridge seam
+    readonly reuseForLaunch?: boolean;
+    readonly branch?: string | null;
+    readonly worktreePath?: string | null;
   };
   readonly prepareWorktree?: {
     readonly requireWorktree?: boolean;
@@ -574,6 +581,9 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
     interactionMode: input.interactionMode,
     branch: input.branch,
     worktreePath: input.worktreePath,
+    // orchestration-bridge seam
+    ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+    ...(input.group === undefined ? {} : { group: input.group }),
   });
 });
 
@@ -881,12 +891,17 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   const bootstrap = input.bootstrap?.createThread;
   const existingThread = input.bootstrap?.existingThread;
   const prepareWorktree = input.bootstrap?.prepareWorktree;
-  if (bootstrap !== undefined || prepareWorktree !== undefined) {
+  // orchestration-bridge seam
+  const reuseExistingForLaunch = existingThread?.reuseForLaunch === true;
+  if (bootstrap !== undefined || prepareWorktree !== undefined || reuseExistingForLaunch) {
     const thread =
       bootstrap ??
       (existingThread !== undefined && input.modelSelection !== undefined
         ? { ...existingThread, modelSelection: input.modelSelection }
         : (yield* getProjection(input.threadId, { fields: [] })).thread);
+    // orchestration-bridge seam
+    const launchWorktreePath = bootstrap?.worktreePath ?? existingThread?.worktreePath ?? null;
+    const launchBranch = bootstrap ? bootstrap.branch : (existingThread?.branch ?? null);
     const workspaceStrategy =
       prepareWorktree !== undefined
         ? {
@@ -900,17 +915,17 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
               ? {}
               : { repositories: prepareWorktree.repositories }),
           }
-        : bootstrap?.worktreePath
+        : launchWorktreePath
           ? {
               type: "existing_worktree" as const,
-              worktreePath: bootstrap.worktreePath,
-              ...(bootstrap.branch === null ? {} : { branch: bootstrap.branch }),
+              worktreePath: launchWorktreePath,
+              ...(launchBranch === null ? {} : { branch: launchBranch }),
             }
           : {
               type: "root" as const,
-              ...(bootstrap?.branch === null || bootstrap?.branch === undefined
+              ...(launchBranch === null || launchBranch === undefined
                 ? {}
-                : { branch: bootstrap.branch }),
+                : { branch: launchBranch }),
             };
     const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
       commandId,

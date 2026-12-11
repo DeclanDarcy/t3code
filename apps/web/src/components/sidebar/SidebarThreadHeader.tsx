@@ -9,11 +9,6 @@ import {
   type RefObject,
 } from "react";
 // orchestration-bridge seam
-import {
-  hiddenThreadsToggleLabel,
-  THREAD_VISIBILITY_MENU_LABEL,
-} from "@t3tools/orchestration-bridge/web";
-
 import { usePrimarySettings, useUpdatePrimarySettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
@@ -144,7 +139,7 @@ export function SidebarThreadHeader({
                 size="icon-micro"
                 variant="ghost-muted"
                 className="shrink-0"
-                aria-label={THREAD_VISIBILITY_MENU_LABEL}
+                aria-label={gt`Thread visibility`}
               />
             }
           >
@@ -156,7 +151,9 @@ export function SidebarThreadHeader({
                 updatePrimarySettings({ hideTaggedThreads: !hideTaggedThreads });
               }}
             >
-              <MenuItemLabel>{hiddenThreadsToggleLabel(hideTaggedThreads)}</MenuItemLabel>
+              <MenuItemLabel>
+                {hideTaggedThreads ? gt`Show hidden threads` : gt`Hide tagged threads`}
+              </MenuItemLabel>
             </MenuItem>
           </MenuPopup>
         </Menu>

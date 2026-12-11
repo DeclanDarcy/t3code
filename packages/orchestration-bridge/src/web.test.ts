@@ -1,15 +1,6 @@
 import { expect, it } from "@effect/vitest";
 
-import {
-  hasOrchestrationOwnerServer,
-  hiddenThreadsToggleLabel,
-  orchestrationOwnerToolOverrides,
-} from "./web.ts";
-
-it("hiddenThreadsToggleLabel describes whether hidden threads are shown", () => {
-  expect(hiddenThreadsToggleLabel(true)).toBe("Show hidden threads");
-  expect(hiddenThreadsToggleLabel(false)).toBe("Hide tagged threads");
-});
+import { hasOrchestrationOwnerServer, orchestrationOwnerToolOverrides } from "./web.ts";
 
 it("hasOrchestrationOwnerServer checks for the configured orchestration-owner server", () => {
   expect(hasOrchestrationOwnerServer(undefined)).toBe(false);

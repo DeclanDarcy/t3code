@@ -1,10 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { WS_METHODS } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import {
-  hiddenThreadsToggleLabel,
-  THREAD_VISIBILITY_MENU_LABEL,
-} from "@t3tools/orchestration-bridge/web";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
@@ -89,10 +85,10 @@ it("E14: sidebar toggle flips hideTaggedThreads and hides/shows orchestration-ta
   await expect.element(screen.getByText(tagged.title)).not.toBeInTheDocument();
 
   // Open sidebar visibility menu: label says hidden threads can be shown.
-  const visibilityTrigger = screen.getByRole("button", { name: THREAD_VISIBILITY_MENU_LABEL });
+  const visibilityTrigger = screen.getByRole("button", { name: "Thread visibility" });
   await visibilityTrigger.click();
   const showItem = page.getByRole("menuitem", {
-    name: hiddenThreadsToggleLabel(true),
+    name: "Show hidden threads",
     exact: true,
   });
   await expect.element(showItem).toBeVisible();
@@ -108,7 +104,7 @@ it("E14: sidebar toggle flips hideTaggedThreads and hides/shows orchestration-ta
   // Re-open menu: label now says tagged threads can be hidden.
   await visibilityTrigger.click();
   const hideItem = page.getByRole("menuitem", {
-    name: hiddenThreadsToggleLabel(false),
+    name: "Hide tagged threads",
     exact: true,
   });
   await expect.element(hideItem).toBeVisible();
