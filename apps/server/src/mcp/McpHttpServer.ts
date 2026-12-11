@@ -43,6 +43,7 @@ import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
@@ -127,6 +128,9 @@ import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolki
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+// orchestration-bridge seam
+import * as OrchestrationBridgePolicy from "@t3tools/orchestration-bridge/policy";
+import * as OrchestrationBridgeVisibility from "@t3tools/orchestration-bridge/visibility";
 
 const mcpResourceMetadataUrl = (request: HttpServerRequest.HttpServerRequest) =>
   requestUrl(request).pipe(
@@ -1730,6 +1734,9 @@ const isMcpInternalError = Schema.is(McpSchema.InternalError);
  */
 const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* () {
   const server = yield* McpServer.McpServer;
+  const bridgePolicy = yield* Effect.serviceOption(
+    OrchestrationBridgePolicy.OrchestrationBridgePolicy,
+  );
   const annotations = Context.make(
     McpSchema.EnabledWhen,
     McpInvocationContext.hiddenFromOutsideClients,
@@ -1766,6 +1773,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             }),
           );
         }
+        const callingThreadId = invocation.thread.threadId;
         const record =
           typeof payload === "object" && payload !== null && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
@@ -1822,7 +1830,10 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
                   const entry = server.tools.find(
                     (candidate) =>
                       candidate.tool.name === name &&
-                      isToolRegistrationEnabled(candidate.annotations, client.initializePayload),
+                      isToolRegistrationEnabled(candidate.annotations, client.initializePayload) &&
+                      // orchestration-bridge seam
+                      (Option.isNone(bridgePolicy) ||
+                        bridgePolicy.value.isToolAllowedForThreadSync(callingThreadId, name)),
                   );
                   if (entry !== undefined) {
                     return Effect.succeed(
@@ -1949,8 +1960,60 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
+// orchestration-bridge seam
+export const layerOrchestrationBridgeVisibility = McpServer.visibility(
+  OrchestrationBridgeVisibility.makePolicyVisibilityCheck(
+    Effect.map(
+      Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      (scope) => Option.getOrUndefined(scope)?.thread?.threadId,
+    ),
+  ),
+  { global: true },
+);
+
+const layerOrchestrationBridgeFromOrchestrator = OrchestrationBridgePolicy.layer.pipe(
+  Layer.provide(
+    OrchestrationBridgePolicy.layerThreadTagStoreFromSource(
+      Effect.map(
+        Orchestrator.OrchestratorV2,
+        (orchestrator): OrchestrationBridgePolicy.ThreadTagSource => ({
+          loadInitialTags: () =>
+            orchestrator.getShellSnapshot().pipe(
+              Effect.map(OrchestrationBridgePolicy.threadTagSnapshotFromShells),
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationBridgePolicy.ThreadTagSourceError({
+                    operation: "load_initial_tags",
+                    cause,
+                  }),
+              ),
+            ),
+          streamTagUpdates: (afterSequence) =>
+            OrchestrationBridgePolicy.threadTagUpdatesFromEvents(
+              orchestrator.streamDomainEventsFrom(afterSequence),
+            ).pipe(
+              Stream.mapError(
+                (cause) =>
+                  new OrchestrationBridgePolicy.ThreadTagSourceError({
+                    operation: "stream_tag_updates",
+                    cause,
+                  }),
+              ),
+            ),
+        }),
+      ),
+    ),
+  ),
+);
+
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
+  Layer.mergeAll(
+    layerTools,
+    layerToolSearch,
+    layerMilestoneEvents,
+    layerOrchestrationBridgeVisibility, // orchestration-bridge seam
+  ).pipe(
     Layer.provide(ToolFailures.layer),
+    Layer.provide(layerOrchestrationBridgeFromOrchestrator),
   ),
 );

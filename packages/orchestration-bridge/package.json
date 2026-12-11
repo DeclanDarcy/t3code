@@ -6,6 +6,14 @@
     "./constants": {
       "types": "./src/constants.ts",
       "import": "./src/constants.ts"
+    },
+    "./policy": {
+      "types": "./src/policy.ts",
+      "import": "./src/policy.ts"
+    },
+    "./visibility": {
+      "types": "./src/visibility.ts",
+      "import": "./src/visibility.ts"
     }
   },
   "scripts": {
