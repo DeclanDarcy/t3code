@@ -50,6 +50,7 @@ import {
 } from "@t3tools/provider-core/server/usageLimits";
 
 import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
+import * as NodeFS from "node:fs";
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
@@ -400,6 +401,36 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       { onlyIfMissing: true, startImmediately: false },
     );
   });
+  // P10 PROBE (temporary, never merged): a fresh quota read through T3's own reader each time
+  // D:\orch-p10\p10\usage-request changes.
+  yield* Effect.forkIn(
+    Effect.gen(function* () {
+      let lastRequest = "";
+      while (true) {
+        yield* Effect.sleep(1000);
+        let request = "";
+        try {
+          request = NodeFS.readFileSync("D:\\orch-p10\\p10\\usage-request", "utf8");
+        } catch {
+          request = "";
+        }
+        if (request !== "" && request !== lastRequest) {
+          lastRequest = request;
+          try {
+            NodeFS.appendFileSync(
+              "D:\\orch-p10\\p10\\usage-requests.jsonl",
+              `${JSON.stringify({ ts: new Date().toISOString(), request })}\n`,
+            );
+          } catch {
+            // probe logging only
+          }
+          lastUsageReadAt = undefined;
+          yield* refreshUsage().pipe(Effect.ignoreCause({ log: true }));
+        }
+      }
+    }),
+    scope,
+  );
   const resetUsage = Effect.gen(function* () {
     lastUsageReadAt = undefined;
     yield* FiberHandle.clear(usageRead);
