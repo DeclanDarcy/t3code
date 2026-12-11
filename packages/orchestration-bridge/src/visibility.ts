@@ -8,6 +8,17 @@ export interface VisibilityCheckOptions {
   readonly target: string;
 }
 
+export const filterSearchTools = <T extends { readonly name: string }>(
+  policy: Policy.OrchestrationBridgePolicy["Service"] | undefined,
+  threadId: ThreadId | undefined,
+  tools: ReadonlyArray<T>,
+): ReadonlyArray<T> => {
+  if (policy === undefined || threadId === undefined) return tools;
+  return tools.filter((tool) =>
+    policy.isToolAllowedForThreadSync(threadId, tool.name, { allowDeferredMeta: false }),
+  );
+};
+
 export const makePolicyVisibilityCheck = Effect.fn("OrchestrationBridge.makePolicyVisibilityCheck")(
   function* (readCallingThreadId: Effect.Effect<ThreadId | undefined>) {
     const policy = yield* Policy.OrchestrationBridgePolicy;

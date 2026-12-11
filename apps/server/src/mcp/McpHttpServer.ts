@@ -1713,6 +1713,10 @@ const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    // orchestration-bridge seam
+    const bridgePolicy = Option.getOrUndefined(
+      yield* Effect.serviceOption(OrchestrationBridgePolicy.OrchestrationBridgePolicy),
+    );
     return McpToolExposure.make(
       () =>
         server.tools.map(({ tool, annotations }) => ({
@@ -1722,6 +1726,7 @@ const layerToolExposure = Layer.effect(
           isEnabled: () => isToolRegistrationEnabled(annotations),
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
+      bridgePolicy,
     );
   }),
 );

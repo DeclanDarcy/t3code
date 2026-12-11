@@ -243,11 +243,31 @@ it.live(
         expect(implProxyToolCall.error?.message).toContain("Tool 'tool_call' not found");
         expect(calls).toEqual([]);
 
-        // E6: watcher lists t3_thread_read (and tool_search/tool_call in deferred-proxy mode).
+        // E6: watcher lists t3_thread_read (and tool_search/tool_call in deferred modes).
         const watcherNormal = yield* openMcpSession(httpClient, "watcher");
+        const watcherDeferred = yield* openMcpSession(httpClient, "watcher", "deferred");
         const watcherProxy = yield* openMcpSession(httpClient, "watcher", "deferred-proxy");
         expect(yield* watcherNormal.listNames).toEqual(["t3_thread_read"]);
+        expect(yield* watcherDeferred.listNames).toEqual(["tool_search"]);
         expect((yield* watcherProxy.listNames).toSorted()).toEqual(["tool_call", "tool_search"]);
+
+        const watcherProxySearch = yield* watcherProxy.call("tool_search", { query: "thread" });
+        const proxySearchPayload = watcherProxySearch.result?.structuredContent as
+          | { readonly tools: ReadonlyArray<{ readonly name: string }> }
+          | undefined;
+        expect(proxySearchPayload?.tools.map((tool) => tool.name)).toEqual(["t3_thread_read"]);
+
+        const watcherDeferredSearch = yield* watcherDeferred.call("tool_search", {
+          query: "thread",
+        });
+        const deferredSearchPayload = watcherDeferredSearch.result?.structuredContent as
+          | { readonly tools: ReadonlyArray<{ readonly name: string }> }
+          | undefined;
+        expect(deferredSearchPayload?.tools.map((tool) => tool.name)).toEqual(["t3_thread_read"]);
+        expect((yield* watcherDeferred.listNames).toSorted()).toEqual([
+          "t3_thread_read",
+          "tool_search",
+        ]);
 
         const watcherRead = yield* watcherNormal.call("t3_thread_read", {});
         expect(watcherRead.result?.structuredContent).toEqual({ tool: "t3_thread_read" });

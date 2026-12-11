@@ -1,6 +1,11 @@
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
+import type * as OrchestrationBridgePolicy from "@t3tools/orchestration-bridge/policy";
+import { filterSearchTools } from "@t3tools/orchestration-bridge/visibility";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
@@ -77,6 +82,7 @@ const utf8Bytes = (value: unknown): number => {
 export const make = (
   tools: () => ReadonlyArray<SearchableTool>,
   announceListChanged: () => Effect.Effect<void>,
+  bridgePolicy?: OrchestrationBridgePolicy.OrchestrationBridgePolicy["Service"],
 ) => {
   const loaded = new Map<string, Set<string>>();
   const load = (providerSessionId: string, names: ReadonlyArray<string>) => {
@@ -101,13 +107,18 @@ export const make = (
       ) {
         terms.push("schedule_task");
       }
-      const found = tools()
-        .filter(
+      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      const found = filterSearchTools(
+        // orchestration-bridge seam
+        bridgePolicy,
+        Option.getOrUndefined(scope)?.thread?.threadId,
+        tools().filter(
           (tool) =>
             tool.name !== TOOL_SEARCH &&
             tool.name !== TOOL_CALL &&
             (tool.isEnabled === undefined || tool.isEnabled()),
-        )
+        ),
+      )
         .map((tool) => ({ tool, score: score(tool, terms) }))
         .filter((match) => match.score > 0)
         .sort((a, b) => b.score - a.score)
