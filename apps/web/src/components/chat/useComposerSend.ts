@@ -1,4 +1,6 @@
 import * as Equal from "effect/Equal";
+// orchestration-bridge seam
+import { orchestrationOwnerToolOverrides } from "@t3tools/orchestration-bridge/web";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -321,6 +323,8 @@ interface ComposerSendInput {
   }) => Promise<AtomCommandResult<void, unknown>>;
   /** Links a checked-out pull request to its thread; best effort, failures only logged. */
   readonly linkCheckoutPullRequest: (threadRef: ScopedThreadRef, url: string) => void;
+  // orchestration-bridge seam
+  readonly connectToOrchestration?: boolean;
 }
 
 /**
@@ -405,12 +409,23 @@ export function useComposerSend(input: ComposerSendInput) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    connectToOrchestration, // orchestration-bridge seam
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
+  // orchestration-bridge seam
+  const createThread = useOrchestrationCommand(threadEnvironment.create, {
+    reportFailure: false,
+  });
+  const setThreadGroup = useOrchestrationCommand(threadEnvironment.setGroup, {
+    reportFailure: false,
+  });
+  const setThreadToolOverrides = useOrchestrationCommand(threadEnvironment.setToolOverrides, {
     reportFailure: false,
   });
   const uploadThreadFeedback = useOrchestrationCommand(threadEnvironment.uploadFeedback, {
@@ -1606,12 +1621,56 @@ export function useComposerSend(input: ComposerSendInput) {
 
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
+    const sendGroup =
+      failure === null && turnAttachmentsResult._tag === "Success"
+        ? draftSendGroup(draftThread?.group, environmentId)
+        : undefined;
+    // orchestration-bridge seam
+    const connectOwnerForDraft =
+      failure === null &&
+      turnAttachmentsResult._tag === "Success" &&
+      isLocalDraftThread &&
+      connectToOrchestration === true;
+    if (connectOwnerForDraft) {
+      const createResult = await createThread({
+        environmentId,
+        input: {
+          threadId: threadIdForSend,
+          projectId: activeProject.id,
+          title,
+          modelSelection: threadCreateModelSelection,
+          runtimeMode,
+          interactionMode: DEFAULT_INTERACTION_MODE,
+          branch: activeThreadBranch,
+          worktreePath: activeThread.worktreePath,
+        },
+      });
+      if (createResult._tag === "Failure") {
+        failure = createResult;
+      } else {
+        if (sendGroup) {
+          await setThreadGroup({
+            environmentId,
+            input: { threadId: threadIdForSend, group: sendGroup },
+          });
+        }
+        const overridesResult = await setThreadToolOverrides({
+          environmentId,
+          input: {
+            threadId: threadIdForSend,
+            toolOverrides: orchestrationOwnerToolOverrides(),
+          },
+        });
+        if (overridesResult._tag === "Failure") {
+          failure = overridesResult;
+        }
+      }
+    }
     if (failure === null && turnAttachmentsResult._tag === "Success") {
-      const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
-        isLocalDraftThread || baseBranchForWorktree
+        (isLocalDraftThread && !connectOwnerForDraft) || baseBranchForWorktree
           ? {
-              ...(isLocalDraftThread
+              ...(isLocalDraftThread && !connectOwnerForDraft
                 ? {
                     createThread: {
                       projectId: activeProject.id,
@@ -1628,7 +1687,7 @@ export function useComposerSend(input: ComposerSendInput) {
                 : {
                     existingThread: {
                       projectId: activeProject.id,
-                      title: activeThread.title,
+                      title: isLocalDraftThread ? title : activeThread.title,
                     },
                   }),
               ...(baseBranchForWorktree

@@ -247,6 +247,14 @@ import {
 } from "./chat/ThreadHandoffBanner";
 import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
 import { ComposerContextPermissions } from "./ComposerContextPermissions";
+// orchestration-bridge seam
+import {
+  CONNECT_TO_ORCHESTRATION_LABEL,
+  hasOrchestrationOwnerServer,
+} from "@t3tools/orchestration-bridge/web";
+import { Link2Icon } from "lucide-react";
+import { ComposerControl } from "./chat/ComposerControl";
+import { ComposerContextLabel } from "./ComposerContextLabel";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
 import { isEditableFocused } from "../lib/editableFocus";
 import { hasPresentedActiveVoiceInput } from "../speech/voiceInputSession";
@@ -1008,6 +1016,14 @@ export default function ChatView(props: ChatViewProps) {
       )
     : undefined;
   const isServerThread = serverThread !== null;
+  // orchestration-bridge seam
+  const [orchestrationConnectedByTarget, setOrchestrationConnectedByTarget] = useState<
+    Record<string, boolean>
+  >({});
+  const orchestrationOwnerAvailable =
+    !isServerThread && hasOrchestrationOwnerServer(settings.mcpServers);
+  const connectToOrchestration =
+    orchestrationOwnerAvailable && orchestrationConnectedByTarget[routeThreadKey] === true;
   const serverThreadProviders = serverThread
     ? (providersByEnvironment.get(serverThread.environmentId) ?? [])
     : [];
@@ -3516,6 +3532,7 @@ export default function ChatView(props: ChatViewProps) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    connectToOrchestration, // orchestration-bridge seam
   });
 
   const onWorktreeSetupWorkLocally = () => {
@@ -4493,21 +4510,45 @@ export default function ChatView(props: ChatViewProps) {
                                     ? {}
                                     : {
                                         trailing: (
-                                          <ComposerContextPermissions
-                                            environmentId={environmentId}
-                                            runtimeMode={runtimeMode}
-                                            supportedRuntimeModes={draftSupportedRuntimeModes(
-                                              activeProviderStatus?.supportedRuntimeModes,
-                                              multipleModelSelections,
-                                              providerStatuses,
-                                            )}
-                                            instanceId={draftRuntimeModeLimitsInstance(
-                                              activeProviderStatus?.instanceId,
-                                              multipleModelSelections,
-                                            )}
-                                            cwd={gitCwd}
-                                            onRuntimeModeChange={handleRuntimeModeChangeStable}
-                                          />
+                                          <>
+                                            <ComposerContextPermissions
+                                              environmentId={environmentId}
+                                              runtimeMode={runtimeMode}
+                                              supportedRuntimeModes={draftSupportedRuntimeModes(
+                                                activeProviderStatus?.supportedRuntimeModes,
+                                                multipleModelSelections,
+                                                providerStatuses,
+                                              )}
+                                              instanceId={draftRuntimeModeLimitsInstance(
+                                                activeProviderStatus?.instanceId,
+                                                multipleModelSelections,
+                                              )}
+                                              cwd={gitCwd}
+                                              onRuntimeModeChange={handleRuntimeModeChangeStable}
+                                            />
+                                            {/* // orchestration-bridge seam */}
+                                            {orchestrationOwnerAvailable ? (
+                                              <ComposerControl
+                                                size="xs"
+                                                className="min-w-0 shrink-0"
+                                                aria-pressed={connectToOrchestration}
+                                                data-composer-context-control
+                                                onClick={() => {
+                                                  setOrchestrationConnectedByTarget((current) => ({
+                                                    ...current,
+                                                    [routeThreadKey]: !(
+                                                      current[routeThreadKey] === true
+                                                    ),
+                                                  }));
+                                                }}
+                                              >
+                                                <Link2Icon aria-hidden="true" className="size-3" />
+                                                <ComposerContextLabel>
+                                                  {CONNECT_TO_ORCHESTRATION_LABEL}
+                                                </ComposerContextLabel>
+                                              </ComposerControl>
+                                            ) : null}
+                                          </>
                                         ),
                                       })}
                                 />
