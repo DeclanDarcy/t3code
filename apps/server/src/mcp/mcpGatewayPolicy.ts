@@ -1,4 +1,11 @@
-import type { ServerSettings, ThreadToolOverrides, ProjectId } from "@t3tools/contracts";
+import type {
+  OrchestrationV2Actor, // orchestration-bridge seam
+  ServerSettings,
+  ThreadToolOverrides,
+  ProjectId,
+} from "@t3tools/contracts";
+// orchestration-bridge seam
+import { filterOrchestrationMcpServers } from "@t3tools/orchestration-bridge/servers";
 
 import type { McpGatewayUpstream } from "./McpGateway.ts";
 import { REFERENCE } from "./mcpEnvironmentReferences.ts";
@@ -59,13 +66,18 @@ export const gatewayStillAllows = (
   thread: {
     readonly projectId: ProjectId | null;
     readonly toolOverrides?: ThreadToolOverrides | undefined;
+    // orchestration-bridge seam
+    readonly createdBy?: OrchestrationV2Actor | undefined;
+    readonly tags?: ReadonlyArray<string> | undefined;
   } | null,
   upstream: McpGatewayUpstream,
 ): boolean => {
   if (!settings.mcpGatewayEnabled || thread === null) return false;
-  const server = resolveAgentTools(settings, thread.projectId, thread.toolOverrides).servers.find(
-    (candidate) => candidate.name === upstream.name,
-  );
+  // orchestration-bridge seam
+  const server = filterOrchestrationMcpServers(
+    resolveAgentTools(settings, thread.projectId, thread.toolOverrides).servers,
+    thread,
+  ).servers.find((candidate) => candidate.name === upstream.name);
   if (server?.transport.type !== "http") return false;
   // The whole effective configuration, secrets included: a rotated or removed header or client
   // secret ends the route just as a new address does, so a route never outlives its credentials.
@@ -84,9 +96,11 @@ export const gatewayCandidate = (
   name: string,
 ): McpGatewayUpstream | undefined => {
   if (!settings.mcpGatewayEnabled || thread === null) return undefined;
-  const server = resolveAgentTools(settings, thread.projectId, thread.toolOverrides).servers.find(
-    (candidate) => candidate.name === name,
-  );
+  // orchestration-bridge seam
+  const server = filterOrchestrationMcpServers(
+    resolveAgentTools(settings, thread.projectId, thread.toolOverrides).servers,
+    thread,
+  ).servers.find((candidate) => candidate.name === name);
   return server?.transport.type === "http"
     ? { name: server.name, transport: server.transport }
     : undefined;

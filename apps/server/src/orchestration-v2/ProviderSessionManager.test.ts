@@ -4,9 +4,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  McpServerName,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2Actor,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderCapabilities,
@@ -35,6 +38,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { resolveThreadHeaderReference } from "@t3tools/orchestration-bridge/headers";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -48,6 +52,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpGateway from "../mcp/McpGateway.ts";
+import { gatewayCandidate, gatewayStillAllows } from "../mcp/mcpGatewayPolicy.ts";
 import { expandEnvironmentReferences } from "../mcp/mcpEnvironmentReferences.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -313,6 +318,8 @@ function makeThreadCreatedEvent(input: {
   readonly projectId?: ProjectId;
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly createdBy?: OrchestrationV2Actor;
+  readonly tags?: ReadonlyArray<string>;
 }) {
   return Effect.gen(function* () {
     const projectId =
@@ -325,8 +332,8 @@ function makeThreadCreatedEvent(input: {
       nativeThreadId: "native-thread",
     });
     const thread: OrchestrationV2AppThread = {
-      createdBy: "user",
-      creationSource: "web",
+      createdBy: input.createdBy ?? "user",
+      creationSource: (input.createdBy ?? "user") === "agent" ? "mcp" : "web",
       id: input.threadId,
       projectId,
       title: "Provider session manager",
@@ -353,6 +360,7 @@ function makeThreadCreatedEvent(input: {
       settledAt: null,
       lastVisitedAt: null,
       deletedAt: null,
+      ...(input.tags === undefined ? {} : { tags: input.tags }),
       ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
     };
     return {
@@ -964,6 +972,8 @@ function runBrowserAccessScenario(input: {
   readonly projectExists?: boolean;
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly createdBy?: OrchestrationV2Actor;
+  readonly tags?: ReadonlyArray<string>;
   readonly settingsUnreadable?: boolean;
   readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly projectMcpServers?: McpServerProjectOverrides;
@@ -1005,6 +1015,8 @@ function runBrowserAccessScenario(input: {
               projectId,
               ...(input.delegatedBy === undefined ? {} : { delegatedBy: input.delegatedBy }),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+              ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
+              ...(input.tags === undefined ? {} : { tags: input.tags }),
             }),
           ],
         });
@@ -2739,6 +2751,188 @@ it.effect(
         },
       ]);
       assert.deepEqual(withoutThreadId.missing, ["orchestration T3CODE_THREAD_ID"]);
+    }),
+);
+
+it.effect(
+  "G6/G7/G8/G9: ProviderSessionManagerV2 and gateway policy enforce Orchestration MCP server entitlement on both resolution paths while preserving non-Orchestration servers",
+  () =>
+    Effect.gen(function* () {
+      const httpServer = (url: string, enabled: boolean) => ({
+        enabled,
+        transport: { type: "http" as const, url, headers: [] },
+      });
+
+      const globalOwnerServers = {
+        "alpha-tool": httpServer("https://alpha.example/mcp", true),
+        "orchestration-owner": httpServer("http://127.0.0.1:49999/owner", true),
+        "orchestration-foo": httpServer("http://127.0.0.1:49999/foo", true),
+        "zeta-tool": httpServer("https://zeta.example/mcp", true),
+      };
+
+      const globalRoleServers = {
+        "alpha-tool": httpServer("https://alpha.example/mcp", true),
+        "orchestration-implementer": httpServer("http://127.0.0.1:49999/implementer", true),
+        "orchestration-watcher": httpServer("http://127.0.0.1:49999/watcher", true),
+        "orchestration-foo": httpServer("http://127.0.0.1:49999/foo", true),
+        "zeta-tool": httpServer("https://zeta.example/mcp", true),
+      };
+
+      const checkScenario = (scenario: {
+        readonly name: string;
+        readonly threadId: ThreadId;
+        readonly createdBy: OrchestrationV2Actor;
+        readonly tags?: ReadonlyArray<string>;
+        readonly toolOverrides?: ThreadToolOverrides;
+        readonly mcpServers: ServerSettingsType["mcpServers"];
+        readonly projectExists?: boolean;
+        readonly expectedServers: ReadonlyArray<string>;
+        readonly expectedDropped: ReadonlyArray<string>;
+      }) =>
+        Effect.gen(function* () {
+          const warnings: Array<string> = [];
+          const captureLogger = Logger.make(({ logLevel, message }) => {
+            if (logLevel === "Warn") warnings.push(JSON.stringify(message));
+          });
+          const captured = yield* runBrowserAccessScenario({
+            enableAgentBrowserAccess: true,
+            projectOverride: true,
+            ...(scenario.projectExists === undefined
+              ? {}
+              : { projectExists: scenario.projectExists }),
+            threadId: scenario.threadId,
+            createdBy: scenario.createdBy,
+            ...(scenario.tags === undefined ? {} : { tags: scenario.tags }),
+            ...(scenario.toolOverrides === undefined
+              ? {}
+              : { toolOverrides: scenario.toolOverrides }),
+            mcpServers: scenario.mcpServers,
+          }).pipe(
+            Effect.provide(Logger.layer([captureLogger], { mergeWithExisting: false })),
+            Effect.provideService(HostProcess.Environment, {}),
+            Effect.provideService(HostProcess.Platform, "win32"),
+          );
+
+          const resolvedNames = (captured?.tools?.servers ?? []).map((server) => server.name);
+          assert.deepEqual(resolvedNames, [...scenario.expectedServers], scenario.name);
+          for (const droppedName of scenario.expectedDropped) {
+            assert.isTrue(
+              warnings.some(
+                (entry) => entry.includes(scenario.threadId) && entry.includes(droppedName),
+              ),
+              `${scenario.name}: expected warning for ${droppedName}, got ${JSON.stringify(warnings)}`,
+            );
+          }
+
+          // G9: gateway policy matches session resolution identically and logs nothing.
+          const gatewayLogs: Array<unknown> = [];
+          const gatewayLogger = Logger.make((entry) => {
+            gatewayLogs.push(entry);
+          });
+          const gatewaySettings: ServerSettingsType = {
+            ...DEFAULT_SERVER_SETTINGS,
+            mcpGatewayEnabled: true,
+            mcpServers: scenario.mcpServers,
+          };
+          const gatewayThread = {
+            projectId: ProjectId.make("project-provider-session-manager-browser-access"),
+            createdBy: scenario.createdBy,
+            ...(scenario.tags === undefined ? {} : { tags: scenario.tags }),
+            ...(scenario.toolOverrides === undefined
+              ? {}
+              : { toolOverrides: scenario.toolOverrides }),
+          };
+          yield* Effect.sync(() => {
+            for (const [serverName, config] of Object.entries(scenario.mcpServers)) {
+              const expected = scenario.expectedServers.includes(serverName);
+              const upstream = {
+                name: McpServerName.make(serverName),
+                transport: config.transport as Extract<
+                  typeof config.transport,
+                  { readonly type: "http" }
+                >,
+              };
+              assert.equal(
+                gatewayStillAllows(gatewaySettings, gatewayThread, upstream),
+                expected,
+                `${scenario.name} gatewayStillAllows(${serverName})`,
+              );
+              assert.equal(
+                gatewayCandidate(gatewaySettings, gatewayThread, serverName) !== undefined,
+                expected,
+                `${scenario.name} gatewayCandidate(${serverName})`,
+              );
+            }
+          }).pipe(Effect.provide(Logger.layer([gatewayLogger], { mergeWithExisting: false })));
+          assert.deepEqual(gatewayLogs, [], `${scenario.name}: gateway check must stay silent`);
+        });
+
+      // G6: global orchestration-owner enabled -> user untagged keeps it, agent and managed drop it.
+      yield* checkScenario({
+        name: "G6 user untagged thread (project exists)",
+        threadId: ThreadId.make("thread-g6-user"),
+        createdBy: "user",
+        tags: [],
+        mcpServers: globalOwnerServers,
+        expectedServers: ["alpha-tool", "orchestration-owner", "zeta-tool"],
+        expectedDropped: ["orchestration-foo"],
+      });
+      yield* checkScenario({
+        name: "G6 agent untagged thread (also exercises missing-project branch :606)",
+        threadId: ThreadId.make("thread-g6-agent"),
+        createdBy: "agent",
+        tags: [],
+        projectExists: false,
+        mcpServers: globalOwnerServers,
+        expectedServers: ["alpha-tool", "zeta-tool"],
+        expectedDropped: ["orchestration-owner", "orchestration-foo"],
+      });
+      yield* checkScenario({
+        name: "G6 managed thread (even createdBy=user + role:owner)",
+        threadId: ThreadId.make("thread-g6-managed"),
+        createdBy: "user",
+        tags: ["orchestration", "orchestration-role:owner"],
+        mcpServers: globalOwnerServers,
+        expectedServers: ["alpha-tool", "zeta-tool"],
+        expectedDropped: ["orchestration-owner", "orchestration-foo"],
+      });
+
+      // G7: global role servers -> only matching single role allowed; two roles or none drop all; orchestration-foo always dropped.
+      yield* checkScenario({
+        name: "G7 managed implementer thread",
+        threadId: ThreadId.make("thread-g7-impl"),
+        createdBy: "agent",
+        tags: ["orchestration", "orchestration-role:implementer"],
+        mcpServers: globalRoleServers,
+        expectedServers: ["alpha-tool", "orchestration-implementer", "zeta-tool"],
+        expectedDropped: ["orchestration-watcher", "orchestration-foo"],
+      });
+      yield* checkScenario({
+        name: "G7 managed thread with two role tags",
+        threadId: ThreadId.make("thread-g7-two-roles"),
+        createdBy: "agent",
+        tags: ["orchestration", "orchestration-role:implementer", "orchestration-role:watcher"],
+        mcpServers: globalRoleServers,
+        expectedServers: ["alpha-tool", "zeta-tool"],
+        expectedDropped: [
+          "orchestration-implementer",
+          "orchestration-watcher",
+          "orchestration-foo",
+        ],
+      });
+      yield* checkScenario({
+        name: "G7 managed thread with no role tag",
+        threadId: ThreadId.make("thread-g7-no-role"),
+        createdBy: "agent",
+        tags: ["orchestration"],
+        mcpServers: globalRoleServers,
+        expectedServers: ["alpha-tool", "zeta-tool"],
+        expectedDropped: [
+          "orchestration-implementer",
+          "orchestration-watcher",
+          "orchestration-foo",
+        ],
+      });
     }),
 );
 

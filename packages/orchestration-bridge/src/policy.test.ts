@@ -1,8 +1,11 @@
-import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import { ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -34,6 +37,17 @@ it("parses a valid v1 policy and rejects invalid JSON or wrong schema", () => {
   );
   expect(
     Policy.parsePolicyJson('{"version":1,"roles":{"a":{"t3Tools":[42]}}}', "/tmp/p.json", "h")._tag,
+  ).toBe("invalid");
+  expect(
+    Policy.parsePolicyJson('{"version":1,"roles":{"owner":{"t3Tools":[]}}}', "/tmp/p.json", "h")
+      ._tag,
+  ).toBe("invalid");
+  expect(
+    Policy.parsePolicyJson(
+      '{"version":1,"roles":{"owner-thread":{"t3Tools":[]}}}',
+      "/tmp/p.json",
+      "h",
+    )._tag,
   ).toBe("invalid");
 });
 
@@ -167,4 +181,36 @@ it.effect("loads policy from ORCHESTRATION_BRIDGE_POLICY with sha256 digest", ()
       expect(unset._tag).toBe("unset");
     }),
   ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("makeRequestThreadTags memoizes concurrent and sequential reads per request", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread-memo");
+    const gate = yield* Deferred.make<void>();
+    let reads = 0;
+    const cache = Policy.makeRequestThreadTags(() =>
+      Effect.gen(function* () {
+        reads += 1;
+        yield* Deferred.await(gate);
+        return { _tag: "found" as const, tags: ["orchestration", "orchestration-role:watcher"] };
+      }),
+    );
+
+    const fiber = yield* Effect.forkChild(
+      Effect.all([cache.getTags(threadId), cache.getTags(threadId)], { concurrency: "unbounded" }),
+    );
+    yield* Deferred.succeed(gate, undefined);
+    const [first, second] = yield* Fiber.join(fiber);
+    const third = yield* cache.getTags(threadId);
+
+    expect(reads).toBe(1);
+    expect(first).toEqual({
+      _tag: "found",
+      tags: ["orchestration", "orchestration-role:watcher"],
+    });
+    expect(second).toEqual(first);
+    expect(third).toEqual(first);
+    expect(cache.markDenialLogged(threadId, "unreadable_thread_tags:")).toBe(true);
+    expect(cache.markDenialLogged(threadId, "unreadable_thread_tags:")).toBe(false);
+  }),
 );

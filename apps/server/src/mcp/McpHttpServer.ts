@@ -471,8 +471,34 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
+    // orchestration-bridge seam
+    const requestThreadTags = OrchestrationBridgePolicy.makeRequestThreadTags((threadId) =>
+      Option.isNone(projections)
+        ? Effect.succeed({ _tag: "missing" as const })
+        : projections.value.getThreadShell(threadId).pipe(
+            Effect.map((shell): OrchestrationBridgePolicy.ThreadTagsReadResult =>
+              shell === null || shell.deletedAt !== null
+                ? { _tag: "missing" }
+                : { _tag: "found", tags: shell.tags ?? [] },
+            ),
+            Effect.catch((error) =>
+              Effect.succeed<OrchestrationBridgePolicy.ThreadTagsReadResult>({
+                _tag: "failed",
+                cause: error,
+              }),
+            ),
+            Effect.catchDefect((defect) =>
+              Effect.succeed<OrchestrationBridgePolicy.ThreadTagsReadResult>({
+                _tag: "failed",
+                cause: defect,
+              }),
+            ),
+          ),
+    );
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
+      // orchestration-bridge seam
+      Effect.provideService(OrchestrationBridgePolicy.RequestThreadTags, requestThreadTags),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
@@ -1707,181 +1733,162 @@ const isOrchestrationLaunchAboveCeiling = Schema.is(
 
 export const layerOrchestrationBridgeToolkit = toolkitRegistration(
   OrchestrationBridgeToolkit,
-  McpToolAccess.toLayer(
-    OrchestrationBridgeToolkit,
-    Effect.map(
-      Effect.serviceOption(OrchestrationBridgePolicy.OrchestrationBridgePolicy),
-      (bridgePolicy) => ({
-        orchestration_thread_launch: McpToolAccess.startsThreads(
-          (input) => input,
-          (input, modes) =>
-            Effect.gen(function* () {
-              const scope = yield* McpInvocationContext.McpInvocationContext;
-              const context = yield* ThreadAccess.readCaller();
-              const projects = yield* ProjectService.ProjectService;
-              const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
-              const settings = yield* ServerSettings.ServerSettingsService;
-              const registry = yield* ProviderRegistry.ProviderRegistry;
-              const git = yield* GitVcsDriver.GitVcsDriver;
-              const launches = yield* ThreadLaunchService.ThreadLaunchService;
-              const launchServices = yield* Effect.context<
-                | SecureRandom.SecureRandom
-                | ThreadLaunchService.ThreadLaunchService
-                | ServerConfig.ServerConfig
-                | FileSystem.FileSystem
-                | DocumentText.DocumentText
-              >();
-              return yield* OrchestrationBridgeLaunch.executeOrchestrationThreadLaunch(
-                input,
-                modes,
-                {
-                  isThreadCaller: scope.thread !== undefined,
-                  requestNamespace: scope.requestNamespace,
-                  callerRuntimeModeCeiling: context.limits.runtimeMode,
-                  newCommandId: () =>
-                    ThreadAccess.newCommandId().pipe(Effect.provide(launchServices)),
-                  ensureScratchProject: () =>
-                    managedFolders.ensureScratchProject.pipe(
-                      Effect.mapError(
-                        (error) =>
-                          new OrchestratorMcpFailure({
-                            code: "orchestration_error",
-                            message: error.message,
-                          }),
-                      ),
-                    ),
-                  getProject: (projectId) =>
-                    projects.getById(projectId).pipe(Effect.mapError(ThreadAccess.unavailable)),
-                  workspaceScanDirectory: (cwd) => projects.workspaceScanDirectory(cwd),
-                  getThreadShell: (threadId) =>
-                    context.threads
-                      .getThreadShell(threadId)
-                      .pipe(Effect.mapError(ThreadAccess.unavailable)),
-                  getSettings: () =>
-                    settings.getSettings.pipe(Effect.mapError(ThreadAccess.unavailable)),
-                  getProviders: () => registry.getProviders,
-                  refreshWorkspaceSnapshot: (params) => registry.refreshWorkspaceSnapshot(params),
-                  validateModelSelection: Effect.fn(
-                    "McpHttpServer.validateOrchestrationModelSelection",
-                  )(function* ({ providers, cwd, requestedSelection, callerRuntimeMode }) {
-                    const provider = OrchestratorMcpService.withWorkspaceModels(
-                      providers,
-                      cwd,
-                    ).find((candidate) => candidate.instanceId === requestedSelection.instanceId);
-                    yield* DelegatedTaskModes.refuseAgentModePick({
-                      callerRuntimeMode,
-                      picked: requestedSelection.options,
-                      descriptors: DelegatedTaskModes.providerOptionDescriptors(provider),
-                      held: undefined,
+  McpToolAccess.toLayer(OrchestrationBridgeToolkit, {
+    orchestration_thread_launch: McpToolAccess.startsThreads(
+      (input) => input,
+      (input, modes) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const context = yield* ThreadAccess.readCaller();
+          const projects = yield* ProjectService.ProjectService;
+          const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const launches = yield* ThreadLaunchService.ThreadLaunchService;
+          const launchServices = yield* Effect.context<
+            | SecureRandom.SecureRandom
+            | ThreadLaunchService.ThreadLaunchService
+            | ServerConfig.ServerConfig
+            | FileSystem.FileSystem
+            | DocumentText.DocumentText
+          >();
+          return yield* OrchestrationBridgeLaunch.executeOrchestrationThreadLaunch(input, modes, {
+            isThreadCaller: scope.thread !== undefined,
+            requestNamespace: scope.requestNamespace,
+            callerRuntimeModeCeiling: context.limits.runtimeMode,
+            newCommandId: () => ThreadAccess.newCommandId().pipe(Effect.provide(launchServices)),
+            ensureScratchProject: () =>
+              managedFolders.ensureScratchProject.pipe(
+                Effect.mapError(
+                  (error) =>
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: error.message,
+                    }),
+                ),
+              ),
+            getProject: (projectId) =>
+              projects.getById(projectId).pipe(Effect.mapError(ThreadAccess.unavailable)),
+            workspaceScanDirectory: (cwd) => projects.workspaceScanDirectory(cwd),
+            getThreadShell: (threadId) =>
+              context.threads
+                .getThreadShell(threadId)
+                .pipe(Effect.mapError(ThreadAccess.unavailable)),
+            getSettings: () => settings.getSettings.pipe(Effect.mapError(ThreadAccess.unavailable)),
+            getProviders: () => registry.getProviders,
+            refreshWorkspaceSnapshot: (params) => registry.refreshWorkspaceSnapshot(params),
+            validateModelSelection: Effect.fn("McpHttpServer.validateOrchestrationModelSelection")(
+              function* ({ providers, cwd, requestedSelection, callerRuntimeMode }) {
+                const provider = OrchestratorMcpService.withWorkspaceModels(providers, cwd).find(
+                  (candidate) => candidate.instanceId === requestedSelection.instanceId,
+                );
+                yield* DelegatedTaskModes.refuseAgentModePick({
+                  callerRuntimeMode,
+                  picked: requestedSelection.options,
+                  descriptors: DelegatedTaskModes.providerOptionDescriptors(provider),
+                  held: undefined,
+                });
+                if (provider === undefined) return requestedSelection;
+                const optionCatalogModel = OrchestratorMcpService.modelCatalogSwitchedByOptions(
+                  provider,
+                  requestedSelection.model,
+                  requestedSelection.options,
+                );
+                if (optionCatalogModel === undefined) {
+                  yield* OrchestratorMcpService.requireAdvertisedModel(
+                    provider,
+                    requestedSelection.model,
+                  );
+                }
+                const options = yield* OrchestratorMcpService.validateModelOptions(
+                  provider,
+                  requestedSelection.model,
+                  requestedSelection.options,
+                  optionCatalogModel,
+                );
+                return options === undefined || options === requestedSelection.options
+                  ? requestedSelection
+                  : { ...requestedSelection, options };
+              },
+            ),
+            resolveRuntimeMode: (ceiling, requested, provider) =>
+              DelegatedTaskModes.resolveRuntimeMode(ceiling, requested, provider),
+            checkWorktreeBase: ({ projectId, workspaceStrategy }) =>
+              launches.checkWorktreeBase({ projectId, workspaceStrategy }).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new OrchestratorMcpFailure({
+                      code: "invalid_request",
+                      message: `${error.message} No thread was created.`,
+                    }),
+                ),
+              ),
+            listWorktreePaths: (workspaceRoot) =>
+              git
+                .listWorktreePaths(workspaceRoot)
+                .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => [])),
+            runGit: (cwd, args) =>
+              git
+                .execute({
+                  operation: "orchestrationBridge.defaultWorktreeStrategy",
+                  cwd,
+                  args,
+                  allowNonZeroExit: true,
+                  timeoutMs: 5_000,
+                })
+                .pipe(Effect.orElseSucceed(() => null)),
+            checkOutputSchema: (schema, message) => outputRequestProblem(schema, message),
+            isPendingUpload: (attachment) => AttachmentClaims.attachmentIsPendingUpload(attachment),
+            launchThread: (stepInput) =>
+              ThreadMessageIntake.launchThread({
+                ...stepInput,
+                createdBy: "agent",
+                creationSource: "mcp",
+              }).pipe(
+                Effect.provide(launchServices),
+                Effect.mapError((error) => {
+                  if (error._tag === "AttachmentClaimError") {
+                    return new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: error.message,
                     });
-                    if (provider === undefined) return requestedSelection;
-                    const optionCatalogModel = OrchestratorMcpService.modelCatalogSwitchedByOptions(
-                      provider,
-                      requestedSelection.model,
-                      requestedSelection.options,
-                    );
-                    if (optionCatalogModel === undefined) {
-                      yield* OrchestratorMcpService.requireAdvertisedModel(
-                        provider,
-                        requestedSelection.model,
-                      );
-                    }
-                    const options = yield* OrchestratorMcpService.validateModelOptions(
-                      provider,
-                      requestedSelection.model,
-                      requestedSelection.options,
-                      optionCatalogModel,
-                    );
-                    return options === undefined || options === requestedSelection.options
-                      ? requestedSelection
-                      : { ...requestedSelection, options };
-                  }),
-                  resolveRuntimeMode: (ceiling, requested, provider) =>
-                    DelegatedTaskModes.resolveRuntimeMode(ceiling, requested, provider),
-                  checkWorktreeBase: ({ projectId, workspaceStrategy }) =>
-                    launches.checkWorktreeBase({ projectId, workspaceStrategy }).pipe(
-                      Effect.mapError(
-                        (error) =>
-                          new OrchestratorMcpFailure({
-                            code: "invalid_request",
-                            message: `${error.message} No thread was created.`,
-                          }),
-                      ),
-                    ),
-                  listWorktreePaths: (workspaceRoot) =>
-                    git
-                      .listWorktreePaths(workspaceRoot)
-                      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => [])),
-                  runGit: (cwd, args) =>
-                    git
-                      .execute({
-                        operation: "orchestrationBridge.defaultWorktreeStrategy",
-                        cwd,
-                        args,
-                        allowNonZeroExit: true,
-                        timeoutMs: 5_000,
-                      })
-                      .pipe(Effect.orElseSucceed(() => null)),
-                  checkOutputSchema: (schema, message) => outputRequestProblem(schema, message),
-                  isPendingUpload: (attachment) =>
-                    AttachmentClaims.attachmentIsPendingUpload(attachment),
-                  launchThread: (stepInput) =>
-                    ThreadMessageIntake.launchThread({
-                      ...stepInput,
-                      createdBy: "agent",
-                      creationSource: "mcp",
-                    }).pipe(
-                      Effect.provide(launchServices),
-                      Effect.mapError((error) => {
-                        if (error._tag === "AttachmentClaimError") {
-                          return new OrchestratorMcpFailure({
-                            code: "orchestration_error",
-                            message: error.message,
-                          });
-                        }
-                        if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
-                          return new OrchestratorMcpFailure({
-                            code: "invalid_request",
-                            message: error.message,
-                          });
-                        }
-                        if (
-                          error._tag === "ThreadLaunchError" &&
-                          isOrchestrationLaunchAboveCeiling(error.cause)
-                        ) {
-                          return new OrchestratorMcpFailure({
-                            code: "invalid_request",
-                            message: error.cause.message,
-                          });
-                        }
-                        return ThreadAccess.unavailable();
-                      }),
-                    ),
-                  setThreadTag: ({ commandId, threadId, tag, tagged }) =>
-                    context.threads
-                      .dispatch({
-                        type: "thread.tag.set",
-                        commandId,
-                        threadId,
-                        tag,
-                        tagged,
-                      })
-                      .pipe(Effect.asVoid, Effect.mapError(ThreadAccess.dispatchFailure)),
-                  recordThreadTags: (threadId, tags) => {
-                    if (Option.isSome(bridgePolicy)) {
-                      bridgePolicy.value.recordThreadTags(threadId, tags);
-                    }
-                  },
-                  threadLinkFor: (threadId, title) =>
-                    McpInvocationContext.threadLinkFor(scope, threadId, title),
-                },
-              );
-            }),
-          "stamped",
-        ),
-      }),
+                  }
+                  if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
+                    return new OrchestratorMcpFailure({
+                      code: "invalid_request",
+                      message: error.message,
+                    });
+                  }
+                  if (
+                    error._tag === "ThreadLaunchError" &&
+                    isOrchestrationLaunchAboveCeiling(error.cause)
+                  ) {
+                    return new OrchestratorMcpFailure({
+                      code: "invalid_request",
+                      message: error.cause.message,
+                    });
+                  }
+                  return ThreadAccess.unavailable();
+                }),
+              ),
+            setThreadTag: ({ commandId, threadId, tag, tagged }) =>
+              context.threads
+                .dispatch({
+                  type: "thread.tag.set",
+                  commandId,
+                  threadId,
+                  tag,
+                  tagged,
+                })
+                .pipe(Effect.asVoid, Effect.mapError(ThreadAccess.dispatchFailure)),
+            threadLinkFor: (threadId, title) =>
+              McpInvocationContext.threadLinkFor(scope, threadId, title),
+          });
+        }),
+      "stamped",
     ),
-  ),
+  }),
 );
 
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
@@ -2051,26 +2058,31 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
                   const entry = server.tools.find(
                     (candidate) =>
                       candidate.tool.name === name &&
-                      isToolRegistrationEnabled(candidate.annotations, client.initializePayload) &&
-                      // orchestration-bridge seam
-                      (Option.isNone(bridgePolicy) ||
-                        invocation.thread === undefined ||
-                        bridgePolicy.value.isToolAllowedForThreadSync(
-                          invocation.thread.threadId,
-                          name,
-                        )),
+                      isToolRegistrationEnabled(candidate.annotations, client.initializePayload),
                   );
                   if (entry !== undefined) {
-                    return Effect.succeed(
-                      new McpSchema.CallToolResult({
-                        isError: true,
-                        content: [
-                          {
-                            type: "text",
-                            text: `${error.message}\nExpected inputSchema: ${encodeJsonText(entry.tool.inputSchema)}`,
-                          },
-                        ],
-                      }),
+                    // orchestration-bridge seam
+                    const allowed =
+                      Option.isNone(bridgePolicy) || invocation.thread === undefined
+                        ? Effect.succeed(true)
+                        : bridgePolicy.value.isToolAllowedForThread(
+                            invocation.thread.threadId,
+                            name,
+                          );
+                    return Effect.flatMap(allowed, (isAllowed) =>
+                      isAllowed
+                        ? Effect.succeed(
+                            new McpSchema.CallToolResult({
+                              isError: true,
+                              content: [
+                                {
+                                  type: "text",
+                                  text: `${error.message}\nExpected inputSchema: ${encodeJsonText(entry.tool.inputSchema)}`,
+                                },
+                              ],
+                            }),
+                          )
+                        : Effect.fail(error),
                     );
                   }
                   return Effect.fail(error);
@@ -2196,49 +2208,11 @@ export const layerOrchestrationBridgeVisibility = McpServer.visibility(
   { global: true },
 );
 
-export const layerOrchestrationBridgeFromOrchestrator = OrchestrationBridgePolicy.layer.pipe(
-  Layer.provide(
-    OrchestrationBridgePolicy.layerThreadTagStoreFromSource(
-      Effect.map(
-        Orchestrator.OrchestratorV2,
-        (orchestrator): OrchestrationBridgePolicy.ThreadTagSource => ({
-          loadInitialTags: () =>
-            orchestrator.getShellSnapshot().pipe(
-              Effect.map(OrchestrationBridgePolicy.threadTagSnapshotFromShells),
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationBridgePolicy.ThreadTagSourceError({
-                    operation: "load_initial_tags",
-                    cause,
-                  }),
-              ),
-            ),
-          streamTagUpdates: (afterSequence) =>
-            OrchestrationBridgePolicy.threadTagUpdatesFromEvents(
-              orchestrator.streamDomainEventsFrom(afterSequence),
-            ).pipe(
-              Stream.mapError(
-                (cause) =>
-                  new OrchestrationBridgePolicy.ThreadTagSourceError({
-                    operation: "stream_tag_updates",
-                    cause,
-                  }),
-              ),
-            ),
-        }),
-      ),
-    ),
-  ),
-);
-
 export const layer = layerMcpTransport(
   Layer.mergeAll(
     layerTools,
     layerToolSearch,
     layerMilestoneEvents,
     layerOrchestrationBridgeVisibility, // orchestration-bridge seam
-  ).pipe(
-    Layer.provide(ToolFailures.layer),
-    Layer.provide(layerOrchestrationBridgeFromOrchestrator),
-  ),
+  ).pipe(Layer.provide(ToolFailures.layer), Layer.provide(OrchestrationBridgePolicy.layer)),
 );

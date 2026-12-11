@@ -97,9 +97,6 @@ const makeHost = (
       Effect.sync(() => {
         events.push(`tag:${tag}`);
       }),
-    recordThreadTags: (_threadId, tags) => {
-      events.push(`record-tags:${tags.join(",")}`);
-    },
     threadLinkFor: (threadId) => `t3://thread/${threadId}`,
     ...overrides,
   };
@@ -122,9 +119,11 @@ it("composeLaunchTags orders orchestration, role tag, and extra tags without dup
   }
 });
 
-it("composeLaunchTags rejects conflicting orchestration-role tags", () => {
+it("composeLaunchTags rejects conflicting orchestration-role tags and reserved roles", () => {
   const composed = composeLaunchTags("implementer", [ThreadTag.make("orchestration-role:watcher")]);
   expect(Result.isFailure(composed)).toBe(true);
+  expect(Result.isFailure(composeLaunchTags("owner"))).toBe(true);
+  expect(Result.isFailure(composeLaunchTags("owner-thread"))).toBe(true);
 });
 
 it.effect(
@@ -159,7 +158,6 @@ it.effect(
         "tag:orchestration",
         "tag:orchestration-role:implementer",
         "tag:orchestration-session:s1",
-        "record-tags:orchestration,orchestration-role:implementer,orchestration-session:s1",
         "start-first-turn",
       ]);
       expect(launches).toHaveLength(2);
@@ -198,7 +196,6 @@ it.effect("executeOrchestrationThreadLaunch omits toolOverrides when not provide
       "create-without-message",
       "tag:orchestration",
       "tag:orchestration-role:watcher",
-      "record-tags:orchestration,orchestration-role:watcher",
     ]);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
@@ -225,5 +222,31 @@ it.effect("executeOrchestrationThreadLaunch refuses callers inside a thread", ()
 
     expect(Result.isFailure(outcome)).toBe(true);
     expect(launches).toEqual([]);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("executeOrchestrationThreadLaunch refuses reserved roles owner and owner-thread", () =>
+  Effect.gen(function* () {
+    for (const role of ["owner", "owner-thread"]) {
+      const events: Array<string> = [];
+      const launches: Array<OrchestrationLaunchStepInput> = [];
+      const host = makeHost(events, launches);
+      const outcome = yield* executeOrchestrationThreadLaunch(
+        {
+          projectId: ProjectId.make("project-1"),
+          title: `Reserved ${role}`,
+          role,
+        },
+        {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          linkOrigin: undefined,
+        },
+        host,
+      ).pipe(Effect.result);
+
+      expect(Result.isFailure(outcome), role).toBe(true);
+      expect(launches, role).toEqual([]);
+    }
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

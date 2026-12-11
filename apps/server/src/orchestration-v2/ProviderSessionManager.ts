@@ -1,6 +1,7 @@
 import { AgentScope } from "@t3tools/shared/AgentScope";
 // orchestration-bridge seam
 import { resolveThreadHeaderReference } from "@t3tools/orchestration-bridge/headers";
+import { filterOrchestrationMcpServers } from "@t3tools/orchestration-bridge/servers";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -582,6 +583,26 @@ export const layerWithOptions = (
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
             const thread = yield* projectionStore.getThread(threadId);
+            // orchestration-bridge seam
+            const resolveEntitledAgentTools = Effect.fnUntraced(function* () {
+              const resolved = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
+              const filtered = filterOrchestrationMcpServers(resolved.servers, thread);
+              for (const dropped of filtered.dropped) {
+                yield* Effect.logWarning(
+                  "Dropped unentitled Orchestration MCP server for thread.",
+                  {
+                    threadId,
+                    server: dropped.server.name,
+                    reason: dropped.reason,
+                  },
+                );
+              }
+              const entitled =
+                filtered.dropped.length === 0
+                  ? resolved
+                  : agentTools(filtered.servers, resolved.disabledSkills);
+              return yield* withEnvironmentReferences(threadId, entitled);
+            });
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
               (entry) => entry.enableAgentBrowserAccess !== undefined,
@@ -601,20 +622,14 @@ export const layerWithOptions = (
                     !deviceOverridden &&
                     settings.enableAgentDeviceAccess,
                   // Project tool settings are keyed by id, so they apply without the project.
-                  tools: yield* withEnvironmentReferences(
-                    threadId,
-                    resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
-                  ),
+                  tools: yield* resolveEntitledAgentTools(), // orchestration-bridge seam
                 };
             }
             const effective = resolveProjectSettings(settings, thread.projectId).settings;
             return {
               browser: effective.enableAgentBrowserAccess,
               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
-              tools: yield* withEnvironmentReferences(
-                threadId,
-                resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
-              ),
+              tools: yield* resolveEntitledAgentTools(), // orchestration-bridge seam
             };
           }).pipe(
             Effect.catch((cause) =>

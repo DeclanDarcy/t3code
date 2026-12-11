@@ -1,24 +1,21 @@
-import {
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadShellSnapshot,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 
 import {
   ORCHESTRATION_POLICY_ENV,
   ORCHESTRATION_ROLE_TAG_PREFIX,
   ORCHESTRATION_TAG,
+  RESERVED_ORCHESTRATION_ROLES,
 } from "./constants.ts";
 
 const TOOL_SEARCH = "tool_search";
@@ -89,6 +86,13 @@ export function parsePolicyJson(raw: string, path: string, sha256: string): Poli
   }
   const roles = new Map<string, ReadonlySet<string>>();
   for (const [role, config] of Object.entries(decoded.success.roles)) {
+    if (RESERVED_ORCHESTRATION_ROLES.has(role)) {
+      return {
+        _tag: "invalid",
+        path,
+        reason: `reserved orchestration role name '${role}'`,
+      };
+    }
     roles.set(role, new Set(config.t3Tools));
   }
   return { _tag: "loaded", path, sha256, roles };
@@ -193,184 +197,65 @@ export function isToolAllowedByDecision(
   return decision.allowedTools.has(toolName);
 }
 
-export type ThreadTagUpdate =
-  | {
-      readonly kind: "set";
-      readonly threadId: ThreadId;
-      readonly tags: ReadonlyArray<string>;
-    }
-  | { readonly kind: "delete"; readonly threadId: ThreadId };
+export type ThreadTagsReadResult =
+  | { readonly _tag: "found"; readonly tags: ReadonlyArray<string> }
+  | { readonly _tag: "missing" }
+  | { readonly _tag: "failed"; readonly cause: unknown };
 
-export class ThreadTagSourceError extends Schema.TaggedError<ThreadTagSourceError>()(
-  "ThreadTagSourceError",
+export class RequestThreadTags extends Context.Service<
+  RequestThreadTags,
   {
-    operation: Schema.Literals(["load_initial_tags", "stream_tag_updates"]),
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Failed to ${this.operation} for orchestration bridge.`;
+    readonly getTags: (threadId: ThreadId) => Effect.Effect<ThreadTagsReadResult>;
+    readonly markDenialLogged: (threadId: ThreadId, key: string) => boolean;
   }
-}
+>()("@t3tools/orchestration-bridge/policy/RequestThreadTags") {}
 
-export interface ThreadTagSource {
-  readonly loadInitialTags: () => Effect.Effect<
-    {
-      readonly tagsByThreadId: ReadonlyMap<ThreadId, ReadonlyArray<string>>;
-      readonly afterSequence: number;
-    },
-    ThreadTagSourceError
-  >;
-  readonly streamTagUpdates: (
-    afterSequence: number,
-  ) => Stream.Stream<ThreadTagUpdate, ThreadTagSourceError>;
-}
-
-export function threadTagSnapshotFromShells(snapshot: OrchestrationV2ThreadShellSnapshot): {
-  readonly tagsByThreadId: ReadonlyMap<ThreadId, ReadonlyArray<string>>;
-  readonly afterSequence: number;
-} {
-  return {
-    tagsByThreadId: new Map(
-      [...snapshot.threads, ...snapshot.archivedThreads].map((thread) => [
-        thread.id,
-        thread.tags ?? [],
-      ]),
-    ),
-    afterSequence: snapshot.snapshotSequence,
-  };
-}
-
-export function threadTagUpdatesFromEvents<E, R>(
-  events: Stream.Stream<OrchestrationV2DomainEvent, E, R>,
-): Stream.Stream<ThreadTagUpdate, E, R> {
-  return events.pipe(
-    Stream.filterMap((event): Result.Result<ThreadTagUpdate, void> => {
-      if (event.type === "thread.created" || event.type === "thread.tags-updated") {
-        return Result.succeed({
-          kind: "set",
-          threadId: event.threadId,
-          tags: event.payload.tags ?? [],
-        });
-      }
-      if (event.type === "thread.deleted") {
-        return Result.succeed({
-          kind: "delete",
-          threadId: event.threadId,
-        });
-      }
-      return Result.failVoid;
-    }),
-  );
-}
-
-export class ThreadTagStore extends Context.Service<
-  ThreadTagStore,
-  {
-    readonly getTags: (threadId: ThreadId) => ReadonlyArray<string> | undefined;
-    readonly setTags: (threadId: ThreadId, tags: ReadonlyArray<string>) => void;
-    readonly deleteThread: (threadId: ThreadId) => void;
-    readonly onTagsChanged: (listener: (threadId: ThreadId) => void) => () => void;
-  }
->()("@t3tools/orchestration-bridge/policy/ThreadTagStore") {}
-
-export const layerThreadTagStoreInMemory = (
-  initial?: ReadonlyMap<ThreadId, ReadonlyArray<string>> | undefined,
-  options?: { readonly unreadable?: boolean },
-) =>
-  Layer.sync(ThreadTagStore, () => {
-    const tagsByThreadId = new Map<ThreadId, ReadonlyArray<string>>(initial);
-    const listeners = new Set<(threadId: ThreadId) => void>();
-    const unreadable = options?.unreadable === true;
-    const notify = (threadId: ThreadId) => {
-      for (const listener of listeners) listener(threadId);
-    };
-    return ThreadTagStore.of({
-      getTags: (threadId) => (unreadable ? undefined : tagsByThreadId.get(threadId)),
-      setTags: (threadId, tags) => {
-        tagsByThreadId.set(threadId, [...tags]);
-        notify(threadId);
-      },
-      deleteThread: (threadId) => {
-        tagsByThreadId.delete(threadId);
-        notify(threadId);
-      },
-      onTagsChanged: (listener) => {
-        listeners.add(listener);
-        return () => {
-          listeners.delete(listener);
-        };
-      },
-    });
-  });
-
-export const layerThreadTagStoreFromSource = <R>(
-  acquireSource: Effect.Effect<ThreadTagSource, never, R>,
-) =>
-  Layer.effect(
-    ThreadTagStore,
-    Effect.gen(function* () {
-      const source = yield* acquireSource;
-      const tagsByThreadId = new Map<ThreadId, ReadonlyArray<string>>();
-      const listeners = new Set<(threadId: ThreadId) => void>();
-      let healthy = true;
-
-      const notify = (threadId: ThreadId) => {
-        for (const listener of listeners) listener(threadId);
-      };
-
-      const initial = yield* source.loadInitialTags().pipe(Effect.result);
-      if (Result.isFailure(initial)) {
-        healthy = false;
-        yield* Effect.logWarning(
-          "Failed to load initial thread tags for orchestration bridge; failing closed.",
-          { cause: initial.failure },
-        );
-      } else {
-        for (const [threadId, tags] of initial.success.tagsByThreadId) {
-          tagsByThreadId.set(threadId, tags);
-        }
-        yield* source.streamTagUpdates(initial.success.afterSequence).pipe(
-          Stream.runForEach((update) =>
-            Effect.sync(() => {
-              if (update.kind === "delete") {
-                tagsByThreadId.delete(update.threadId);
-              } else {
-                tagsByThreadId.set(update.threadId, update.tags);
-              }
-              notify(update.threadId);
+export function makeRequestThreadTags(
+  readTags: (threadId: ThreadId) => Effect.Effect<ThreadTagsReadResult>,
+): RequestThreadTags["Service"] {
+  const resolved = new Map<ThreadId, ThreadTagsReadResult>();
+  const inflight = new Map<ThreadId, Deferred.Deferred<ThreadTagsReadResult>>();
+  const loggedDenials = new Set<string>();
+  return RequestThreadTags.of({
+    // Untraced: called per tool on tools/list, tool_search, and tool_call.
+    getTags: Effect.fnUntraced(function* (threadId: ThreadId) {
+      const cached = resolved.get(threadId);
+      if (cached !== undefined) return cached;
+      const pending = inflight.get(threadId);
+      if (pending !== undefined) return yield* Deferred.await(pending);
+      const deferred = Deferred.makeUnsafe<ThreadTagsReadResult>();
+      inflight.set(threadId, deferred);
+      yield* Deferred.complete(
+        deferred,
+        readTags(threadId).pipe(
+          Effect.catchDefect((defect) =>
+            Effect.succeed<ThreadTagsReadResult>({
+              _tag: "failed",
+              cause: defect,
             }),
           ),
-          Effect.catchCause((cause) => {
-            healthy = false;
-            return Effect.logWarning(
-              "Orchestration bridge thread tag stream failed; failing closed.",
-              { cause },
-            );
-          }),
-          Effect.forkScoped,
-        );
-      }
-
-      return ThreadTagStore.of({
-        getTags: (threadId) => (healthy ? tagsByThreadId.get(threadId) : undefined),
-        setTags: (threadId, tags) => {
-          tagsByThreadId.set(threadId, [...tags]);
-          notify(threadId);
-        },
-        deleteThread: (threadId) => {
-          tagsByThreadId.delete(threadId);
-          notify(threadId);
-        },
-        onTagsChanged: (listener) => {
-          listeners.add(listener);
-          return () => {
-            listeners.delete(listener);
-          };
-        },
-      });
+          Effect.tap((result) =>
+            Effect.sync(() => {
+              resolved.set(threadId, result);
+            }),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              inflight.delete(threadId);
+            }),
+          ),
+        ),
+      );
+      return yield* Deferred.await(deferred);
     }),
-  );
+    markDenialLogged: (threadId, key) => {
+      const fullKey = `${threadId}:${key}`;
+      if (loggedDenials.has(fullKey)) return false;
+      loggedDenials.add(fullKey);
+      return true;
+    },
+  });
+}
 
 const denialWarningMessage = (reason: PolicyDenialReason): string => {
   switch (reason) {
@@ -387,7 +272,7 @@ const denialWarningMessage = (reason: PolicyDenialReason): string => {
     case "unknown_role":
       return "Orchestration bridge refusing T3 tools for managed thread: role is not in policy.";
     case "unreadable_thread_tags":
-      return "Orchestration bridge refusing T3 tools: thread tags could not be read from in-memory state.";
+      return "Orchestration bridge refusing T3 tools: thread tags could not be read from projection.";
   }
 };
 
@@ -401,56 +286,40 @@ export class OrchestrationBridgePolicy extends Context.Service<
       toolName: string,
       options?: { readonly allowDeferredMeta?: boolean },
     ) => Effect.Effect<boolean>;
-    readonly isToolAllowedForThreadSync: (
-      threadId: ThreadId,
-      toolName: string,
-      options?: { readonly allowDeferredMeta?: boolean },
-    ) => boolean;
-    readonly recordThreadTags: (threadId: ThreadId, tags: ReadonlyArray<string>) => void;
   }
 >()("@t3tools/orchestration-bridge/policy/OrchestrationBridgePolicy") {}
 
 const makePolicyService = Effect.gen(function* () {
   const policyState = yield* loadPolicyFromEnvironment();
-  const tagStore = yield* ThreadTagStore;
-  const loggedDenials = new Map<ThreadId, Set<string>>();
-
-  const unsubscribe = tagStore.onTagsChanged((threadId) => {
-    loggedDenials.delete(threadId);
-  });
-  yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
-
-  const logDenialOnce = (
-    threadId: ThreadId,
-    decision: Extract<ThreadToolPolicyDecision, { readonly kind: "deny_all" }>,
-  ): Effect.Effect<void> => {
-    const key = `${decision.reason}:${decision.role ?? ""}`;
-    let seen = loggedDenials.get(threadId);
-    if (seen?.has(key) === true) return Effect.void;
-    if (seen === undefined) {
-      seen = new Set();
-      loggedDenials.set(threadId, seen);
-    }
-    seen.add(key);
-    return Effect.logWarning(denialWarningMessage(decision.reason), {
-      threadId,
-      reason: decision.reason,
-      ...(decision.role === undefined ? {} : { role: decision.role }),
-      ...(policyState._tag === "missing" || policyState._tag === "invalid"
-        ? { path: policyState.path }
-        : {}),
-      ...(policyState._tag === "invalid" ? { detail: policyState.reason } : {}),
-    });
-  };
-
-  const evaluateThreadSync = (threadId: ThreadId): ThreadToolPolicyDecision =>
-    evaluateThreadToolPolicy(policyState, tagStore.getTags(threadId));
 
   // Untraced: called per tool on every list, search, and tool call.
   const evaluateThread = Effect.fnUntraced(function* (threadId: ThreadId) {
-    const decision = evaluateThreadSync(threadId);
+    const requestTags = yield* Effect.serviceOption(RequestThreadTags);
+    const readResult: ThreadTagsReadResult = Option.isSome(requestTags)
+      ? yield* requestTags.value.getTags(threadId)
+      : { _tag: "missing" };
+    const decision = evaluateThreadToolPolicy(
+      policyState,
+      readResult._tag === "found" ? readResult.tags : undefined,
+    );
     if (decision.kind === "deny_all") {
-      yield* logDenialOnce(threadId, decision);
+      const key = `${decision.reason}:${decision.role ?? ""}`;
+      const shouldLog = Option.isSome(requestTags)
+        ? requestTags.value.markDenialLogged(threadId, key)
+        : true;
+      if (shouldLog) {
+        yield* Effect.logWarning(denialWarningMessage(decision.reason), {
+          threadId,
+          reason: decision.reason,
+          ...(decision.role === undefined ? {} : { role: decision.role }),
+          ...(readResult._tag === "failed" ? { cause: readResult.cause } : {}),
+          ...(readResult._tag === "missing" ? { detail: "thread_not_found" } : {}),
+          ...(policyState._tag === "missing" || policyState._tag === "invalid"
+            ? { path: policyState.path }
+            : {}),
+          ...(policyState._tag === "invalid" ? { detail: policyState.reason } : {}),
+        });
+      }
     }
     return decision;
   });
@@ -465,21 +334,10 @@ const makePolicyService = Effect.gen(function* () {
     return isToolAllowedByDecision(decision, toolName, options);
   });
 
-  const isToolAllowedForThreadSync = (
-    threadId: ThreadId,
-    toolName: string,
-    options?: { readonly allowDeferredMeta?: boolean },
-  ) => isToolAllowedByDecision(evaluateThreadSync(threadId), toolName, options);
-
   return OrchestrationBridgePolicy.of({
     policyState,
     evaluateThread,
     isToolAllowedForThread,
-    isToolAllowedForThreadSync,
-    recordThreadTags: (threadId, tags) => {
-      loggedDenials.delete(threadId);
-      tagStore.setTags(threadId, tags);
-    },
   });
 });
 

@@ -12,10 +12,12 @@ export const filterSearchTools = <T extends { readonly name: string }>(
   policy: Policy.OrchestrationBridgePolicy["Service"] | undefined,
   threadId: ThreadId | undefined,
   tools: ReadonlyArray<T>,
-): ReadonlyArray<T> => {
-  if (policy === undefined || threadId === undefined) return tools;
-  return tools.filter((tool) =>
-    policy.isToolAllowedForThreadSync(threadId, tool.name, { allowDeferredMeta: false }),
+): Effect.Effect<ReadonlyArray<T>> => {
+  if (policy === undefined || threadId === undefined) return Effect.succeed(tools);
+  return Effect.map(policy.evaluateThread(threadId), (decision) =>
+    tools.filter((tool) =>
+      Policy.isToolAllowedByDecision(decision, tool.name, { allowDeferredMeta: false }),
+    ),
   );
 };
 

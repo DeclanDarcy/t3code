@@ -109,7 +109,7 @@ export const make = (
         terms.push("schedule_task");
       }
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const found = filterSearchTools(
+      const found = (yield* filterSearchTools(
         // orchestration-bridge seam
         bridgePolicy,
         Option.getOrUndefined(scope)?.thread?.threadId,
@@ -119,7 +119,7 @@ export const make = (
             tool.name !== TOOL_CALL &&
             (tool.isEnabled === undefined || tool.isEnabled()),
         ),
-      )
+      ))
         .map((tool) => ({ tool, score: score(tool, terms) }))
         .filter((match) => match.score > 0)
         .sort((a, b) => b.score - a.score)

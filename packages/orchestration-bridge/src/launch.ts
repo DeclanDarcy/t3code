@@ -50,6 +50,7 @@ import {
   ORCHESTRATION_ROLE_TAG_PREFIX,
   ORCHESTRATION_TAG,
   ORCHESTRATION_THREAD_LAUNCH_TOOL,
+  RESERVED_ORCHESTRATION_ROLES,
 } from "./constants.ts";
 
 export const McpAttachmentInput = Schema.Union([
@@ -130,6 +131,14 @@ export function composeLaunchTags(
       new OrchestratorMcpFailure({
         code: "invalid_request",
         message: "role must be a non-empty string.",
+      }),
+    );
+  }
+  if (RESERVED_ORCHESTRATION_ROLES.has(trimmedRole)) {
+    return Result.fail(
+      new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `role '${trimmedRole}' is reserved and cannot be used for ${ORCHESTRATION_THREAD_LAUNCH_TOOL}.`,
       }),
     );
   }
@@ -305,7 +314,6 @@ export interface OrchestrationLaunchHost<R = never> {
     readonly tag: ThreadTag;
     readonly tagged: boolean;
   }) => Effect.Effect<void, OrchestratorMcpFailure, R>;
-  readonly recordThreadTags: (threadId: ThreadId, tags: ReadonlyArray<ThreadTag>) => void;
   readonly threadLinkFor: (threadId: ThreadId, title: string) => string | undefined;
 }
 
@@ -655,9 +663,8 @@ export const executeOrchestrationThreadLaunch = Effect.fn(
       tagged: true,
     });
   }
-  host.recordThreadTags(createdThread.id, tags);
 
-  // Step 3: start the first turn only after tags are committed and visible in policy memory.
+  // Step 3: start the first turn only after tags are committed to the projection.
   if (!hasInitialMessage) {
     return {
       threadId: createdThread.id,

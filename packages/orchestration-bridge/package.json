@@ -23,6 +23,10 @@
       "types": "./src/headers.ts",
       "import": "./src/headers.ts"
     },
+    "./servers": {
+      "types": "./src/servers.ts",
+      "import": "./src/servers.ts"
+    },
     "./web": {
       "types": "./src/web.ts",
       "import": "./src/web.ts"
