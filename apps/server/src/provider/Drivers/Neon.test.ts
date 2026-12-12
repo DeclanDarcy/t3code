@@ -565,12 +565,15 @@ function scenario<A, E>(run: (h: Harness) => Effect.Effect<A, E>, policy = "norm
 }
 const rejected = Effect.fn("test.neonRefusal")(function* <A, E>(
   work: Effect.Effect<A, E>,
-  text: string,
+  text: string | RegExp,
 ) {
   const result = yield* Effect.result(work);
   expect(result._tag).toBe("Failure");
-  if (result._tag === "Failure")
-    expect(Neon.reason(result.failure) ?? String(result.failure)).toBe(text);
+  if (result._tag === "Failure") {
+    const message = Neon.reason(result.failure) ?? String(result.failure);
+    if (typeof text === "string") expect(message).toBe(text);
+    else expect(message).toMatch(text);
+  }
 });
 const appendOf = (event?: Event) => event?._meta?.antigravity?.systemPrompt?.append;
 const forbidden = (item: string) => launch + "refused: " + item;
@@ -934,15 +937,23 @@ it.live("TF5: unreadable prefixes and missing append support", () =>
   ),
 );
 
+const noMatchingConversation =
+  /^Orchestration agent check: no evidence \(log: no matching conversation; port: seen; metadata: not called; polls \d+; port at \d+ ms\)$/;
+const metadataNotFound =
+  /^Orchestration agent check: no evidence \(log: ready; port: seen; metadata: not found; polls \d+; first ready \d+ ms; port at \d+ ms\)$/;
+
 it.live.each(
   (
     [
       ["fallback", "agent not applied"],
       ["other-fallback", "agent not applied"],
-      ["no-id", "no evidence"],
-      ["wrong-id", "no evidence"],
-      ["two-ids", "no evidence"],
-      ["late", "no evidence"],
+      ["no-id", noMatchingConversation],
+      ["wrong-id", noMatchingConversation],
+      [
+        "two-ids",
+        /^Orchestration agent check: no evidence \(log: 2 conversation lines; port: seen; metadata: not called; polls 1; port at \d+ ms\)$/,
+      ],
+      ["late", noMatchingConversation],
       ["no-file", "evidence unreadable"],
       ["unreadable", "evidence unreadable"],
       ["version", "agy version 1.5.30 not checked"],
@@ -964,9 +975,20 @@ it.live.each(
         "non-file",
         "malformed",
       ].map((mode) => [mode, "evidence unreadable"] as const),
-      ["no-port", "no evidence"],
-      ["404", "no evidence"],
-      ["hang", "no evidence"],
+      [
+        "no-port",
+        /^Orchestration agent check: no evidence \(log: ready; port: none; metadata: not called; polls \d+; first ready \d+ ms\)$/,
+      ],
+      ["404", metadataNotFound],
+      ["delayed-not-found", metadataNotFound],
+      [
+        "no-agent-fields",
+        /^Orchestration agent check: no evidence \(log: ready; port: seen; metadata: no agent fields; polls \d+; first ready \d+ ms; port at \d+ ms\)$/,
+      ],
+      [
+        "hang",
+        /^Orchestration agent check: no evidence \(log: ready; port: seen; metadata: aborted; polls 0; first ready \d+ ms; port at \d+ ms\)$/,
+      ],
     ] as const
   ).map(([mode, detail]) => ({ mode, detail })),
 )("TF7: $mode", ({ mode, detail }) =>
@@ -974,7 +996,7 @@ it.live.each(
     Effect.fnUntraced(function* (h) {
       const lane = yield* h.create();
       h.mode(mode);
-      yield* rejected(lane.open(), check + detail);
+      yield* rejected(lane.open(), typeof detail === "string" ? check + detail : detail);
       expect(h.spawns()).toHaveLength(1);
       expect(h.opens()).toHaveLength(mode.includes("version") ? 0 : 1);
       expect(h.prompts()).toHaveLength(0);
