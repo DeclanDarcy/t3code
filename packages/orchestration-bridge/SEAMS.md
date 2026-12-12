@@ -75,7 +75,7 @@ JSON catalogs cannot carry `// orchestration-bridge seam` markers. The 5 new key
 - `apps/web/package.json`: adds `"@t3tools/orchestration-bridge": "workspace:*"` in `dependencies`.
 - `pnpm-lock.yaml`: lockfile update for the new workspace package.
 
-## B3b-NF seam inventory (43 marked sites across 10 files)
+## B3b-NF seam inventory (46 marked sites across 11 files)
 
 Line numbers point to the marker. Base lines are the corresponding upstream locations at `81bb9eddb4`. The B2 inventory above is unchanged.
 
@@ -90,7 +90,7 @@ Line numbers point to the marker. Base lines are the corresponding upstream loca
 9. `apps/server/src/provider/Drivers/AntigravityDriver.ts:652` (base :640) — Use the captured isolation decision during profile preparation.
 10. `apps/server/src/provider/Drivers/AntigravityDriver.ts:660` (base :646) — Keep profile refusals in the driver's setup error channel.
 11. `apps/server/src/provider/Drivers/AntigravityDriver.ts:763` (base :748) — Classify the server thread and check the workspace before spawn.
-12. `apps/server/src/provider/Drivers/AntigravityDriver.ts:776` (base :759) — Select the argv and per-runtime evidence binding.
+12. `apps/server/src/provider/Drivers/AntigravityDriver.ts:776` (base :759) — Bind the role argv, checked thread environment and per-runtime evidence.
 13. `apps/server/src/provider/Drivers/AntigravityDriver.ts:801` (base :781) — Keep the binding through runtime wrappers.
 14. `apps/server/src/provider/Drivers/AntigravityDriver.ts:1304` (base :1284) — Redirect both user-skill directory probes and the skills configuration probe to instance-local space.
 15. `packages/provider-acp/src/server/AcpSessionRuntime.ts:32` (base :32) — Register the request guard.
@@ -102,23 +102,26 @@ Line numbers point to the marker. Base lines are the corresponding upstream loca
 21. `packages/provider-acp/src/server/adapter.ts:11225` (base :11211) — Select only workspace facts for roles.
 22. `packages/provider-acp/src/server/adapter.ts:11241` (base :11221) — Omit an empty facts block.
 23. `packages/provider-acp/src/server/adapter.ts:11279` (base :11258) — Reclassify on restart, load and resume; never reuse a differently bound process.
-24. `packages/provider-acp/src/server/adapter.ts:12514` (base :12489) — Give portable fork checks access to the current ACP runtime, including replacements.
-25. `packages/provider-acp/src/server/adapter.ts:13362` (base :13335) — Exclude local refusals from rollback retry.
-26. `packages/provider-acp/src/server/adapter.ts:13403` (base :13373) — Refuse role forks at either endpoint before opening a session.
-27. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1` (base :1) — Import the refusal predicate.
-28. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1303` (base :1301) — Settle open refusals instead of replaying the effect.
-29. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1462` (base :1453) — Settle load refusals without replay.
-30. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1991` (base :1977) — Stop before the portable fork fallback.
-31. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:2017` (base :2000) — Check both endpoints before reading history or preparing a portable fork summary.
-32. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:2345` (base :2318) — Stop before abandoning the native session for a fresh one.
-33. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:2881` (base :2852) — Keep wrapped start refusals out of lost-session recovery.
-34. `packages/provider-core/src/server/failure.ts:1` (base :1) — Import the typed refusal predicate.
-35. `packages/provider-core/src/server/failure.ts:131` (base :129) — Expose only the bridge's local refusal through curated provider errors.
-36. `apps/server/src/provider/AntigravityInstallation.ts:2` (base :2) — Register the refusal mapper.
-37. `apps/server/src/provider/AntigravityInstallation.ts:1059` (base :1057) — Preserve profile findings on installation verification failure.
-38. `apps/server/src/textGeneration/AntigravityTextGeneration.ts:1` (base :1) — Import the helper check.
-39. `apps/server/src/textGeneration/AntigravityTextGeneration.ts:142` (base :139) — Capture text-generation isolation at service construction.
-40. `apps/server/src/textGeneration/AntigravityTextGeneration.ts:155` (base :150) — Check before the generic helper availability error can hide findings.
-41. `apps/server/src/provider/antigravityUsageLimits.ts:1` (base :1) — Register the usage isolation check.
-42. `apps/server/src/provider/antigravityUsageLimits.ts:132` (base :129) — Capture policy isolation before the usage probe runs.
-43. `apps/server/src/provider/antigravityUsageLimits.ts:157` (base :153) — Report unavailable instead of using the user home when the instance has no token.
+24. `packages/provider-acp/src/server/adapter.ts:13360` (base :13335) — Exclude local refusals from rollback retry.
+25. `packages/provider-acp/src/server/adapter.ts:13401` (base :13373) — Check direct native forks; reuse a matching turn-start check and reject role runtimes.
+26. `apps/server/src/orchestration-v2/runtimeLayer.ts:1` (base :1) — Register the bridge policy service.
+27. `apps/server/src/orchestration-v2/runtimeLayer.ts:194` (base :192) — Provide the shared policy snapshot to the provider-independent turn-start guard.
+28. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1` (base :1) — Import the refusal predicate.
+29. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:438` (base :435) — Bind C8 classification to the live thread projection and startup snapshot.
+30. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:947` (base :944) — Check every consumed fork, including carried history, before opening a provider session.
+31. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1314` (base :1301) — Settle open refusals instead of replaying the effect.
+32. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1473` (base :1453) — Settle load refusals without replay.
+33. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1987` (base :1961) — Carry the checked native endpoint pair through to the adapter.
+34. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:2004` (base :1977) — Stop before the portable fork fallback.
+35. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:2348` (base :2318) — Stop before abandoning the native session for a fresh one.
+36. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:2884` (base :2852) — Keep wrapped start refusals out of lost-session recovery.
+37. `packages/provider-core/src/server/failure.ts:1` (base :1) — Import the typed refusal predicate.
+38. `packages/provider-core/src/server/failure.ts:131` (base :129) — Expose only the bridge's local refusal through curated provider errors.
+39. `apps/server/src/provider/AntigravityInstallation.ts:2` (base :2) — Register the refusal mapper.
+40. `apps/server/src/provider/AntigravityInstallation.ts:1059` (base :1057) — Preserve profile findings on installation verification failure.
+41. `apps/server/src/textGeneration/AntigravityTextGeneration.ts:1` (base :1) — Import the helper check.
+42. `apps/server/src/textGeneration/AntigravityTextGeneration.ts:142` (base :139) — Capture text-generation isolation at service construction.
+43. `apps/server/src/textGeneration/AntigravityTextGeneration.ts:155` (base :150) — Check before the generic helper availability error can hide findings.
+44. `apps/server/src/provider/antigravityUsageLimits.ts:1` (base :1) — Register the usage isolation check.
+45. `apps/server/src/provider/antigravityUsageLimits.ts:132` (base :129) — Capture policy isolation before the usage probe runs.
+46. `apps/server/src/provider/antigravityUsageLimits.ts:157` (base :153) — Report unavailable instead of using the user home when the instance has no token.
