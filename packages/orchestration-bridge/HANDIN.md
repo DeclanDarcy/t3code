@@ -460,3 +460,270 @@ B3B-NF-FIX2-DONE 487fec6fe5f39fca789668681741b007bdd1c9de
 - **EK3 disposition:** Does the OPO accept the synthetic reconnect timeout at `CodexChatGptAuth.test.ts:984` as an additional exception, or request a separate investigation? Neither RB11 nor RB15 covers it. The case and file both passed alone at both revisions. I left the upstream fixture and implementation unchanged.
 
 B3B-NF-FIX3-DONE 84b7ee6e6c17bd043a0eb67292dd208271d130d3
+
+---
+
+# B3b-NF-fix4
+
+`o-b3b-nf-fix4` from `78518c853f`. Implementation and tests: `480cda8439b315143e2e48d382dca510e117b65e`. Authority: Orchestration `e0e7f0a:design/briefs/B3b-NF-fix4.md` and RB18. The record commit changes only this file.
+
+## Q1–Q3
+
+`src/` is relative to this package. `Neon.test` is `apps/server/src/provider/Drivers/Neon.test.ts`. Those tests and `src/neonPolicy.test.ts` are the only test edits; no fixture or upstream production changes.
+
+- **Q1 (E1) — lane paths.** `src/policy.ts:53, :81` drops one trailing separator and skips exact `.` components for validation of both fields. At least one name must remain. Empty components, `..`, trailing dots, reserved devices and tilde-digit components still fail. **Observed:** at Orchestration main `cc259ec465`, `ops/fork-instance/common.py:447` and `src/bin/orchestration-lane-hook/paths.rs:25, :61` with `config.rs:24` make that lexical check; `config.rs:84` still emits the original command spelling. The schema preserves it for the matching hook bytes (`src/neonFiles.ts:47`). TF6 (`src/neonPolicy.test.ts:38, :67, :73`) covers normalized roots, doubled separators, valid dot segments and a trailing separator.
+- **Q2 (E5) — inherited ID cleanup.** `Neon.test:1182, :1203` runs `vi.unstubAllEnvs()` in an `Effect.ensuring` finalizer, including on Effect failure. TF8 retains the role restart and unmanaged inheritance checks.
+- **Q3 (E4) — direct adapter fork.** `Neon.test:1240` creates a real projected unmanaged source, opens it against the synthetic fixture, deletes it and calls the target adapter's `forkThread` with only the source provider thread and target ID. TF8 checks the returned target and the actual `session/fork` request. There is no worker-supplied checked pair.
+- **Observed — focused controls.** `vp test run apps/server/src/provider/Drivers/Neon.test.ts packages/orchestration-bridge/src/neonPolicy.test.ts --no-cache --fileParallelism --maxWorkers=2 -t "TF6: C2|inherited host thread id|the adapter can fork a deleted unmanaged" --reporter=json --outputFile=<logs>\focus.json`: 3 passed, 97 nonmatching, exit 0. In the head scratch copy only, forced `Effect.fail` immediately after the stub and changed `src/neon.ts:150` back to the live-only lookup. `vp test run apps/server/src/provider/Drivers/Neon.test.ts --no-cache --maxWorkers=1 -t "inherited host thread id|cleanup probe|the adapter can fork a deleted unmanaged" --reporter=json --outputFile=<logs>\negative-controls.json`: expected exit 1. The injected failure fired; the next same-worker check for an absent ID passed; the direct fork failed with `ProviderAdapterForkThreadError`. Both scratch files restored and verified against Git before EK3.
+
+## Verification
+
+`vp` = Node 26.14.0 `node node_modules/vite-plus/bin/vp`. Logs, command/PID/exit records (`*.run`), ordered manifests and JSON: `D:\orch-dev\b3b-logs\nf\fix4`.
+
+- **EK1 — expected zero NH differences; observed 0/86.** `python -I -B <review>\nh_forms.py <tmp>\valid_hook_path.py <review>\forms.json` (isolated LibreOffice Python; `<review>` = `D:\opo-scratch\nf-review\logs3`; function extracted unchanged from main) exited 0. Its 43 decisions also matched the reviewer's saved results. `node <tmp>\matrix.mjs` put every spelling, unmodified, into each C2 field independently via `parsePolicyJson`: 16 accepted, 27 refused, 0 differences per field; exit 0.
+- **EK1 — expected every TF and bridge test to pass; observed pass.** `vp test run apps/server/src/provider/Drivers/Neon.test.ts apps/server/src/provider/AntigravityInstallation.test.ts packages/orchestration-bridge/src/neonPolicy.test.ts --no-cache --fileParallelism --maxWorkers=3 -t TF --reporter=default --reporter=json --outputFile.json=<logs>\tf.json`: 101 passed (99 + 1 + 1), 23 nonmatching, exit 0. Overlapping title counts TF1–TF8: 7, 2, 9, 4, 2, 6, 37, 47. TF4 permits RB9's file-link attribute fallback on EPERM; no claim of Windows file-symlink privileges. `vp test run packages/orchestration-bridge/src --no-cache --fileParallelism --maxWorkers=3 --reporter=json --outputFile=<logs>\<side>-bridge.json`: 18/18 in 6 files on each side, both exit 0. Vitest reported a close timeout after both suites had completed; both processes exited.
+- **EK2 — expected all exit 0; observed 9/9 exit 0.** `vp run --no-cache --filter <package> typecheck` for `@t3tools/orchestration-bridge`, `t3`, `@t3tools/web`, `@t3tools/provider-acp`, `@t3tools/provider-core`: 5/5 passed. Initial invocations exited 1 before compilation: the runner's remote-cache switch needed `off`, not `false`. `vp run --no-cache <script>`: `lint` 8,749 files, 66 warnings, zero errors; `fmt:check` 9,177 files; `knip:check` clean; `i18n:check` matched web/mobile/desktop.
+
+### EK3 — server import closure
+
+Expected each affected server test file to pass at head or retain only its baseline failures; RB11, RB15 and RB18 E3 are the accepted exceptions.
+
+- **Selection.** `git ls-tree -r --name-only 78518c853f -- apps/server` filtered to test files: 558. `node <tmp>\ast.cjs <tree> <logs>\tests.txt <logs>\<manifest>` on both trees: TypeScript 6.0.3 AST with the reviewer's workspace package resolver, walking static, type and literal dynamic imports, re-exports and literal requires. Included both Vite configs and the five server/shared setup files. Both scans exited 0: 2,297 files visited, no unresolved local or workspace imports, identical 199-file lists reaching `src/policy.ts`. The first text scan picked the same files; its four unresolved strings were diff-parser and workflow fixture text.
+- **Execution.** `vp test run --no-cache --fileParallelism --maxWorkers=<n> --reporter=json --outputFile=<logs>\<side>-set-NN.json <files>`. Identical `set-00.txt` through `set-03.txt` on D: at both revisions. 00 (nine longer files, nine workers) ran alongside 01–03 (64, 63, 63 files in sequence, six workers each). Both revisions overlapped. Same override of upstream's serial default, uncached, strictly descending size per batch without ties at both revisions. Parallel finish order is not fixed. No full-suite run.
+- **Observed — EK3 not met.** `node <tmp>\report.cjs` compared reports by file and full test title (including duplicate occurrence); exit 0 for the comparison, not for the test batches. Every file accounted for once on each side. 3,818 cases passed on both sides, 89 failed on both, 62 skipped on both, 2 passed only at base, and the one new TF8 passed at head. No missing cases. Base files: 173 passing / 23 failing / 3 entirely skipped; head: 172 / 24 / 3. The wholly skipped files were `AntigravityDriver.test.ts`, `AntigravityRuntimeHealth.test.ts`, `providerProcesses.test.ts` at both. No exception used. ACP registry replay passed 14/14 and ThreadHandoff 16/16 at both; GitVcsDriverCore and CodexChatGptAuth were outside the closure.
+
+| Set   | Files | Base pass / fail / skip | Head pass / fail / skip | Base / head exit |
+| ----- | ----- | ----------------------- | ----------------------- | ---------------- |
+| 00    | 9     | 570 / 47 / 0            | 570 / 48 / 0            | 1 / 1            |
+| 01    | 64    | 1,118 / 5 / 28          | 1,117 / 6 / 28          | 1 / 1            |
+| 02    | 63    | 1,300 / 9 / 23          | 1,300 / 9 / 23          | 1 / 1            |
+| 03    | 63    | 832 / 28 / 11           | 832 / 28 / 11           | 1 / 1            |
+| Total | 199   | 3,820 / 89 / 62         | 3,819 / 91 / 62         | All 1            |
+
+- **Observed — new failure, not an accepted exception.** `apps/server/src/peer/PeerClientPairing.test.ts:161`, “a auto link cannot pair a client, even when the linking environment is bypassed”: 4/4 at base (case 808 ms), 3/4 at head (`TestTimeoutError`, limit 120,000 ms). `vp test run <file> --no-cache --maxWorkers=1 --reporter=json --outputFile=<logs>\<label>.json` with `-t "<exact title>"` passed 1/1 at each revision, 3 nonmatching each. The same command without the filter passed 4/4 at each revision. All four isolates exited 0. `git diff --exit-code 78518c853f...HEAD -- apps/server/src/peer` was empty, exit 0. The batched timeout's cause is unestablished; these reruns neither replace it nor extend the accepted exceptions.
+- **Observed — second new case failure, also outside the exceptions.** `apps/server/src/workflows/WorkflowRuntime.test.ts:101`, “every file in the folder defines workflows, and a saved file is verified before it runs”: 114.3 s at base, `TestTimeoutError` at head (120 s limit). Batch file 10/11 vs 9/11; both already failed the missing-helper assertion at `:508`. Same isolate command as for pairing, with this exact title: 1/1 at both, 10 nonmatching, both exit 0 (98.8 s base, 44.5 s head). Whole file alone: 10/11 each, both exit 1 solely at `:508`; `:101` passed at both (68.8 s, 45.0 s). No workflow diff (`git diff --exit-code 78518c853f...HEAD -- apps/server/src/workflows`, exit 0). No cause established.
+
+<details>
+<summary>EK3: 199 files at both revisions, relative to apps/server/</summary>
+
+```text
+integration/transferBudgetV2.integration.test.ts
+integration/wireTransferBenchmark.integration.test.ts
+src/assets/AssetAccess.test.ts
+src/auth/McpOAuth.test.ts
+src/auth/replayMarkers.test.ts
+src/checkpointing/CheckpointDiffQuery.test.ts
+src/cli/app.test.ts
+src/cli/connect.test.ts
+src/cli/deferredImports.test.ts
+src/cli/environment.test.ts
+src/cli/pair.test.ts
+src/cli/project.test.ts
+src/cli/theme.test.ts
+src/cloud/CloudLink.lifecycle.test.ts
+src/cloud/CloudLink.test.ts
+src/cloud/http.test.ts
+src/feedback/FeedbackReport.test.ts
+src/feedback/FeedbackService.test.ts
+src/git/GitManager.test.ts
+src/git/GitWorkflowService.test.ts
+src/git/linkCreatedPullRequest.test.ts
+src/git/sharedCheckoutGuard.test.ts
+src/guest/GuestShareService.test.ts
+src/guest/http.test.ts
+src/http.test.ts
+src/httpCompression.test.ts
+src/mcp/McpDeviceToolkit.test.ts
+src/mcp/McpHttpServer.test.ts
+src/mcp/McpToolAccess.race.test.ts
+src/mcp/McpToolAccess.test.ts
+src/mcp/OrchestrationBridge.test.ts
+src/mcp/OrchestratorMcpService.activity.test.ts
+src/mcp/OrchestratorMcpService.schedules.test.ts
+src/mcp/OrchestratorMcpService.test.ts
+src/mcp/OrchestratorMcpToolkit.integration.test.ts
+src/mcp/TaskCancelNativeSubagent.integration.test.ts
+src/mcp/TaskCancelUsageLimit.integration.test.ts
+src/mcp/WorktreeMcpService.test.ts
+src/mcp/advertisedJsonSchema.test.ts
+src/mcp/linkOrigin.test.ts
+src/mcp/threadAccess.test.ts
+src/mcp/toolkits/core.test.ts
+src/mcp/toolkits/device/handlers.test.ts
+src/mcp/toolkits/environment/handlers.test.ts
+src/mcp/toolkits/issues/handlers.test.ts
+src/mcp/toolkits/orchestrator/tools.test.ts
+src/mcp/toolkits/preview/handlers.test.ts
+src/mcp/toolkits/preview/tools.test.ts
+src/mcp/toolkits/previewControls/handlers.test.ts
+src/mcp/toolkits/project/handlers.test.ts
+src/mcp/toolkits/pullRequests/handlers.test.ts
+src/mcp/toolkits/thread/handlers.test.ts
+src/mcp/toolkits/workflow/handlers.test.ts
+src/mcp/toolkits/worktree/handlers.test.ts
+src/mcpApps/McpAppRequests.test.ts
+src/mcpApps/McpSignIn.test.ts
+src/milestones/MilestoneEvents.test.ts
+src/milestones/OrchestrationMilestones.test.ts
+src/observability/DefectReporter.test.ts
+src/orchestration-v2/Adapters/AcpAdapterV2.test.ts
+src/orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts
+src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts
+src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts
+src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts
+src/orchestration-v2/Adapters/CodexAdapterV2.test.ts
+src/orchestration-v2/Adapters/FxAdapterV2.test.ts
+src/orchestration-v2/Adapters/KiroAdapterV2.test.ts
+src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts
+src/orchestration-v2/BackgroundWorkStop.integration.test.ts
+src/orchestration-v2/CheckpointCaptureService.test.ts
+src/orchestration-v2/CheckpointRestoreSafety.test.ts
+src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts
+src/orchestration-v2/CheckpointRollbackService.test.ts
+src/orchestration-v2/CheckpointScopeOwnership.test.ts
+src/orchestration-v2/ClaudeAutomaticDelivery.integration.test.ts
+src/orchestration-v2/CommandPolicy.test.ts
+src/orchestration-v2/DelegatedChildTerminalRetry.test.ts
+src/orchestration-v2/DelegatedCompletionDelivery.test.ts
+src/orchestration-v2/DispatchModeLimit.test.ts
+src/orchestration-v2/EffectWorker.test.ts
+src/orchestration-v2/FoundationPersistence.test.ts
+src/orchestration-v2/GuestShare.test.ts
+src/orchestration-v2/IdleCompaction.test.ts
+src/orchestration-v2/NativeChildWorkQuery.test.ts
+src/orchestration-v2/OpenCode2OrchestratorV2.integration.test.ts
+src/orchestration-v2/Orchestrator.control-reads.test.ts
+src/orchestration-v2/Orchestrator.pull-request-fold.test.ts
+src/orchestration-v2/Orchestrator.receipt-race.test.ts
+src/orchestration-v2/ProjectSettingsUpgrade.integration.test.ts
+src/orchestration-v2/ProjectionRecovery.test.ts
+src/orchestration-v2/ProjectionSettlement.test.ts
+src/orchestration-v2/ProviderContinuationService.test.ts
+src/orchestration-v2/ProviderEventIngestor.test.ts
+src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts
+src/orchestration-v2/ProviderTurnStartService.test.ts
+src/orchestration-v2/PullRequestSyncReactor.test.ts
+src/orchestration-v2/RemoteDelegatedTask.test.ts
+src/orchestration-v2/RestartContinuation.test.ts
+src/orchestration-v2/RunExecutionService.test.ts
+src/orchestration-v2/RunFinalizationQueue.test.ts
+src/orchestration-v2/RunFinalizationService.test.ts
+src/orchestration-v2/SecretRequestRecord.test.ts
+src/orchestration-v2/SelectionRestart.integration.test.ts
+src/orchestration-v2/SteeringCompletion.integration.test.ts
+src/orchestration-v2/ThreadFork.execution.test.ts
+src/orchestration-v2/ThreadImportService.test.ts
+src/orchestration-v2/ThreadLaunchService.test.ts
+src/orchestration-v2/ThreadManagementService.test.ts
+src/orchestration-v2/ThreadMessageIntake.test.ts
+src/orchestration-v2/ThreadPullRequestService.test.ts
+src/orchestration-v2/ThreadSettlementService.test.ts
+src/orchestration-v2/ThreadStop.test.ts
+src/orchestration-v2/ThreadTitleRegenerationService.test.ts
+src/orchestration-v2/UsageLimitRecoveryWorker.test.ts
+src/orchestration-v2/WorktreeBranchSync.test.ts
+src/orchestration-v2/boundedSnapshotTransport.test.ts
+src/orchestration-v2/http.test.ts
+src/orchestration-v2/legacy/LegacyV1Cutover.integration.test.ts
+src/orchestration-v2/runtimeLayer.test.ts
+src/orchestration-v2/testkit/AcpRegistryReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/CodexReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/CursorReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/FxReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/KiroReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/MuseReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/OpenCodeReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts
+src/orchestration-v2/testkit/OrchestratorReplayRestartBackgroundNote.integration.test.ts
+src/orchestration-v2/testkit/PiReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts
+src/orchestration-v2/testkit/ThreadFork.integration.test.ts
+src/orchestration-v2/testkit/ThreadMergeBack.integration.test.ts
+src/peer/PeerClientPairing.test.ts
+src/peer/PeerForwarding.test.ts
+src/peer/PeerLinkRequests.test.ts
+src/peer/PeerLinks.test.ts
+src/peer/PeerMcpClient.test.ts
+src/peer/PeerThreadRelay.test.ts
+src/peer/RemoteDelegation.test.ts
+src/peer/handoff/HandoffImport.test.ts
+src/peer/handoff/ThreadHandoff.test.ts
+src/policy/ManagedPolicy.test.ts
+src/preview/ServerBrowserStream.test.ts
+src/process/agentScope.test.ts
+src/process/providerProcesses.test.ts
+src/project/AgentSessionImporter.test.ts
+src/project/ManagedProjectFolders.test.ts
+src/project/ProjectService.test.ts
+src/project/ProjectSetupScriptRunner.test.ts
+src/provider/AcpRegistryProbe.test.ts
+src/provider/AgentContextBudget.test.ts
+src/provider/AntigravityAuth.test.ts
+src/provider/AntigravityInstallation.test.ts
+src/provider/AntigravityProvider.test.ts
+src/provider/Drivers/AntigravityDriver.test.ts
+src/provider/Drivers/AntigravityRuntimeHealth.test.ts
+src/provider/Drivers/Neon.test.ts
+src/provider/KiroProvider.test.ts
+src/provider/ProviderAuthService.test.ts
+src/provider/ProviderInstanceRegistry.test.ts
+src/provider/ProviderInstanceRegistryHydration.test.ts
+src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts
+src/provider/ProviderRegistry.test.ts
+src/provider/acp/AcpJsonRpcConnection.test.ts
+src/provider/acp/AcpSessionRuntime.processTree.test.ts
+src/provider/acp/AntigravityAcpSupport.test.ts
+src/provider/acp/AntigravityChildWork.test.ts
+src/provider/acp/AntigravityProtocol.test.ts
+src/provider/acp/AntigravitySessionFiles.test.ts
+src/provider/antigravityAuthSupport.test.ts
+src/provider/antigravityUsageLimits.test.ts
+src/provider/providerInstallation.test.ts
+src/provider/userInputAttachments.test.ts
+src/pullRequest/PullRequestWatchService.test.ts
+src/relay/AgentAwarenessRelay.test.ts
+src/scheduledTasks/ScheduledTaskService.interval.test.ts
+src/scheduledTasks/ScheduledTaskService.schedule.test.ts
+src/scheduledTasks/ScheduledTaskService.test.ts
+src/scheduledTasks/ScheduledTaskService.webhook.test.ts
+src/scheduledTasks/webhookRoute.test.ts
+src/secrets/SecretRequests.test.ts
+src/serverLogger.test.ts
+src/serverRuntimeStartup.autoPull.test.ts
+src/serverRuntimeStartup.test.ts
+src/storageCleanup.test.ts
+src/terminal/Manager.clear.test.ts
+src/terminal/Manager.metadata.test.ts
+src/terminal/Manager.startup.test.ts
+src/terminal/Manager.test.ts
+src/textGeneration/AntigravityTextGeneration.test.ts
+src/textGeneration/ClaudeTextGeneration.test.ts
+src/textGeneration/OpenCode2TextGeneration.test.ts
+src/usage/UsageService.test.ts
+src/vcs/VcsStatusBroadcaster.test.ts
+src/workflows/WorkflowAgentLinks.test.ts
+src/workflows/WorkflowRuntime.test.ts
+src/workspace/TaskFolders.test.ts
+src/ws.test.ts
+```
+
+</details>
+
+### EK4–EK5
+
+- **EK4 — expected no protected changes, exact inventory and clean diff. Observed:** `git diff --exit-code 78518c853f...HEAD -- packages/contracts pnpm-lock.yaml` empty, exit 0. `git grep -n -F '// orchestration-bridge seam' HEAD` over app and package TypeScript, filtered to B3b-NF's production sites and compared by file and marker line against SEAMS: 47 markers across 11 files, 47 entries, 0 differences. `git diff --check 78518c853f...HEAD` and `git diff --check` clean, exit 0.
+- **EK5 — expected empty porcelain after the record commit.** `git status --porcelain --untracked-files=all`: 0 entries, exit 0 after implementation; repeated after the record-only commit as the final hand-in check.
+
+## Execution boundary
+
+- **Observed:** worktree `C:\Users\dfdar\.t3\worktrees\orchestration_t3code\o-b3b-nf-fix4-d1d9cd989f778a85` for implementation, TF, head bridge and EK2. TEMP/TMP `D:\orch-dev\tmp`; `<tmp>` = `D:\orch-dev\tmp\nff4`. EK3 used `<tmp>\base` and `<tmp>\head`. Git archives of `78518c853f` omitted unrelated reference, skill and mobile link paths. Applied the three-file Git archive delta from `480cda8439` to head, checked each blob. No new worktrees.
+- **Observed:** `node D:\orch-dev\tools\pnpm-12.26.0\node_modules\pnpm\bin\pnpm.mjs install --offline --frozen-lockfile --store-dir D:\orch-dev\pnpm-store --config.minimumReleaseAge=0` exited 0 in all three trees. Initial base attempt exited 1 because the archive omitted a mobile workspace dependency; restored the workspace packages from the pinned revision, not a lockfile change. The first commit attempt stopped at the pre-commit backup because isolated Git lacked Windows long paths. `git -c core.longpaths=true commit` ran both staged checks and exited 0.
+- **Observed:** synthetic runner home `<tmp>\user`, temporary test homes and dynamically assigned loopback fixtures only. No running fork instance, provider login or real provider. Runner variable names: PATH, PATHEXT, SystemRoot, SystemDrive, WINDIR, ComSpec, NUMBER_OF_PROCESSORS, PROCESSOR_ARCHITECTURE, USERPROFILE, HOME, APPDATA, LOCALAPPDATA, TEMP, TMP, CI, DO_NOT_TRACK, VP_HOME, PNPM_HOME, npm_config_cache, pnpm_config_store_dir, VITE_PLUS_HOME, VITE_PLUS_NO_AUTO_INSTALL, VITE_PLUS_TELEMETRY_DISABLED, VP_REMOTE_CACHE, GIT_TERMINAL_PROMPT, GIT_CONFIG_NOSYSTEM, GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL, T3CODE_HOME. Synthetic overrides HOME, USERPROFILE, ORCHESTRATION_BRIDGE_POLICY, T3CODE_THREAD_ID. No manual stops.
+- **Observed:** direct run PIDs (through verification, all exited; labels and exit codes in the logs): `77380 56720 82760 50216 53268 19764 55144 38680 62148 22956 39228 81588 60292 70760 56596 86804 73992 66164 65476 48516 73900 39356 28492 54540 27304 54764 75028 54732 7128 79380 61664 54468 87668 49548 64040 69524 31360 18112 77324 86448 83888 87860 75700 18100 39484 62984 60860 47572 49028 85956 87748 16596 78800 48912 66728 66116 79548`. Test children scoped to those runners. Record commit follows.
+
+## QUESTIONS
+
+- **EK3 disposition:** Does the OPO accept the two head-only batch timeouts (`PeerClientPairing.test.ts:161` and `WorkflowRuntime.test.ts:101`) as additional exceptions, or request a separate investigation? Neither is named in RB11, RB15 or RB18 E3. Both passed in case and file isolates at both revisions. I left the upstream code, fixtures and timeouts unchanged and do not claim EK3 passed.
+
+B3B-NF-FIX4-DONE 480cda8439b315143e2e48d382dca510e117b65e

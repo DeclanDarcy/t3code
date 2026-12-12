@@ -52,15 +52,18 @@ export const roleSlug = /^[a-z][a-z0-9-]{0,62}$/;
 const reservedDevice = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])(?:\.|$)/i;
 const commandPath = Schema.String.check(
   Schema.isPattern(/^[A-Za-z]:\\[^"\x00-\x20/;,=^&|<>()%!:]+$/),
-  Schema.makeFilter((path) =>
-    path
-      .slice(3)
-      .split("\\")
-      .every(
-        (part) =>
-          part !== "" && !part.endsWith(".") && !reservedDevice.test(part) && !/~[0-9]/.test(part),
-      ),
-  ),
+  Schema.makeFilter((path) => {
+    // Match NH's lexical check, but keep the original spelling for the hook command.
+    const parts = path.slice(3).replace(/\\$/, "").split("\\");
+    let hasName = false;
+    for (const part of parts) {
+      if (part === ".") continue;
+      if (!part || part.endsWith(".") || reservedDevice.test(part) || /~[0-9]/.test(part))
+        return false;
+      hasName = true;
+    }
+    return hasName;
+  }),
 );
 const PolicyV2 = Schema.Struct({
   version: Schema.Literal(2),
