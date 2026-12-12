@@ -1,3 +1,5 @@
+import { profileCases } from "./Drivers/neonCases.testkit.ts";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
@@ -89,6 +91,7 @@ const assetRelease = (asset: AntigravityCliReleaseAsset) => ({
 });
 
 interface HarnessOptions {
+  readonly environment?: NodeJS.ProcessEnv;
   readonly baseDir?: string;
   readonly asset?: AntigravityCliReleaseAsset | null;
   readonly archive?: Buffer;
@@ -183,7 +186,10 @@ const makeHarness = Effect.fn("test.makeAntigravityInstallation")(function* (
     Effect.provideService(FileSystem.FileSystem, trackedFs),
     Effect.provideService(HostProcess.Platform, platform),
     Effect.provideService(HostProcess.Architecture, arch),
-    Effect.provideService(HostProcess.Environment, { PATH: options.path ?? "" }),
+    Effect.provideService(
+      HostProcess.Environment,
+      options.environment ?? { PATH: options.path ?? "" },
+    ),
     Effect.provideService(ModelManifest.ModelManifest, {
       current: options.manifest ?? Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
       refresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
@@ -1434,3 +1440,86 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
       }),
   );
 });
+
+it.live("TF3: install validation uses an empty checked profile before initializing ACP", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const node = yield* HostProcess.ExecutablePath;
+    const fixture = yield* path.fromFileUrl(
+      new URL("../../scripts/neon-fixture.mjs", import.meta.url),
+    );
+    const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "nf-install-user-" });
+    yield* fs.makeDirectory(path.join(fakeHome, ".gemini", "config"), { recursive: true });
+    yield* fs.writeFileString(path.join(fakeHome, ".gemini", "GEMINI.md"), "personal");
+    yield* fs.writeFileString(
+      path.join(fakeHome, ".gemini", "config", "mcp_config.json"),
+      "personal",
+    );
+    const environment = {
+      ...process.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      ORCHESTRATION_BRIDGE_POLICY: "test",
+    };
+    for (const sample of [undefined, ...profileCases]) {
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "nf-install-" });
+      const safe = path.join(root, "safe.jsonl");
+      yield* fs.writeFileString(path.join(root, "mode"), "install");
+      let profile = "";
+      const disk = FileSystem.FileSystem.of({
+        ...fs,
+        makeTempDirectory: (options) =>
+          fs.makeTempDirectory(options).pipe(
+            Effect.tap((directory) => {
+              if (options?.prefix !== "t3-antigravity-validate-") return Effect.void;
+              profile = directory;
+              if (!sample) return Effect.void;
+              const file = path.join(profile, sample[0]);
+              return fs
+                .makeDirectory(path.dirname(file), { recursive: true })
+                .pipe(Effect.andThen(fs.writeFileString(file, sample[1])));
+            }),
+          ),
+        remove: (file, options) => (file === profile ? Effect.void : fs.remove(file, options)),
+      });
+      const binary = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand" || command.args[0] !== "acp")
+          return spawner.spawn(command);
+        return spawner.spawn(
+          ChildProcess.make(node, [fixture, root, ...command.args], command.options),
+        );
+      });
+      const { installation } = yield* makeHarness({
+        baseDir: root,
+        environment,
+        useDefaultValidation: true,
+        fileSystem: disk,
+        spawner: binary,
+      });
+      yield* installation.start;
+      const result = yield* terminalState(installation);
+      expect(profile).not.toBe("");
+      if (sample) {
+        expect(result.message).toBe(
+          "Orchestration profile check: refused: profile:" +
+            sample[0].replaceAll("/", "\\") +
+            sample[2],
+        );
+        expect(yield* fs.readFileString(path.join(profile, sample[0]))).toBe(sample[1]);
+        expect(yield* fs.exists(safe)).toBe(false);
+      } else {
+        expect(result.phase, result.message ?? "").toBe("succeeded");
+        expect(yield* fs.readFileString(path.join(profile, "config", "mcp_config.json"))).toBe(
+          '{"mcpServers": {}}',
+        );
+        expect(yield* fs.exists(path.join(profile, "GEMINI.md"))).toBe(false);
+        const requests = yield* fs.readFileString(safe);
+        expect(requests).toContain("initialize");
+        expect(requests).not.toContain("--agent");
+      }
+      yield* fs.remove(profile, { recursive: true });
+    }
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);

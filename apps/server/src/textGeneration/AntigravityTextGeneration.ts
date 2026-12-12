@@ -1,3 +1,5 @@
+// orchestration-bridge seam
+import * as Neon from "@t3tools/orchestration-bridge/neon";
 import { ProviderSetupError, TextGenerationError } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -137,6 +139,8 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
     return true;
   });
 
+  // orchestration-bridge seam
+  const checkProfile = yield* Neon.checkHelper(options.profileDirectory);
   const available = isAntigravityTextGenerationAvailable(options.profileDirectory).pipe(
     Effect.provideService(FileSystem.FileSystem, fs),
     Effect.provideService(Path.Path, path),
@@ -148,6 +152,8 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
       const scope = yield* Scope.make();
       yield* Effect.addFinalizer((exit) => Scope.close(scope, exit));
       const helper = Effect.gen(function* () {
+        // orchestration-bridge seam
+        yield* checkProfile(operation);
         if (!(yield* available)) {
           return yield* new TextGenerationError({
             operation,

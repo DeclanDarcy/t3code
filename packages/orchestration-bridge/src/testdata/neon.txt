@@ -1,0 +1,72 @@
+{
+  "version": 2,
+  "laneHook": {
+    "exe": "D:\\b3b-example\\bin\\orchestration-lane-hook-0123456.exe",
+    "stateRoot": "D:\\b3b-example\\lane-state"
+  },
+  "roles": {
+    "implementer": {
+      "t3Tools": []
+    },
+    "build-auditor": {
+      "t3Tools": [],
+      "antigravityAgent": {
+        "tools": [
+          "read_file",
+          "write_file",
+          "edit_file"
+        ]
+      }
+    },
+    "optimization-auditor": {
+      "t3Tools": []
+    },
+    "optimizer": {
+      "t3Tools": [],
+      "antigravityAgent": {
+        "tools": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "update_steps",
+          "search_web"
+        ]
+      }
+    },
+    "reviewer": {
+      "t3Tools": []
+    },
+    "investigator": {
+      "t3Tools": []
+    },
+    "question-handler": {
+      "t3Tools": []
+    },
+    "qualifier": {
+      "t3Tools": []
+    },
+    "merge-steward": {
+      "t3Tools": []
+    },
+    "provisioner": {
+      "t3Tools": []
+    },
+    "watcher": {
+      "t3Tools": [
+        "t3_thread_read"
+      ]
+    },
+    "designer": {
+      "t3Tools": []
+    },
+    "arbiter": {
+      "t3Tools": []
+    },
+    "judge": {
+      "t3Tools": []
+    },
+    "orchestrator": {
+      "t3Tools": []
+    }
+  }
+}

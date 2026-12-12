@@ -21,6 +21,77 @@ import {
 const TOOL_SEARCH = "tool_search";
 const TOOL_CALL = "tool_call";
 
+export const builtins = [
+  "read_file",
+  "write_file",
+  "edit_file",
+  "run_command",
+  "manage_task",
+  "schedule",
+  "update_steps",
+  "send_message",
+  "ask_question",
+  "invoke_subagent",
+  "define_subagent",
+  "manage_subagents",
+  "run_workflow",
+  "swarm",
+  "search_web",
+  "call_mcp_tool",
+  "list_resources",
+  "read_resource",
+] as const;
+
+export type AgentSpec = {
+  readonly slug: string;
+  readonly tools: readonly string[];
+  readonly laneHook: { readonly exe: string; readonly stateRoot: string };
+};
+
+export const roleSlug = /^[a-z][a-z0-9-]{0,62}$/;
+const commandPath = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z]:\\[^"\x00-\x20/;,=^&|<>()%!:]*$/),
+);
+const PolicyV2 = Schema.Struct({
+  version: Schema.Literal(2),
+  roles: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      t3Tools: Schema.Array(TrimmedNonEmptyString),
+      antigravityAgent: Schema.optionalKey(
+        Schema.Struct({
+          tools: Schema.NonEmptyArray(Schema.Literals(builtins)),
+        }),
+      ),
+    }),
+  ),
+  laneHook: Schema.optionalKey(Schema.Struct({ exe: commandPath, stateRoot: commandPath })),
+});
+const decodeV2 = Schema.decodeUnknownResult(PolicyV2, { onExcessProperty: "error" });
+
+function parseV2(parsed: unknown, path: string, sha256: string): PolicyLoadState {
+  const invalid = (reason: string): PolicyLoadState => ({ _tag: "invalid", path, reason });
+  const decoded = decodeV2(parsed);
+  if (Result.isFailure(decoded))
+    return invalid("invalid version 2 policy: " + decoded.failure.message);
+  const { roles: entries, laneHook } = decoded.success;
+  const roles = new Map<string, ReadonlySet<string>>();
+  const agents = new Map<string, AgentSpec>();
+  for (const [slug, role] of Object.entries(entries)) {
+    if (!roleSlug.test(slug) || RESERVED_ORCHESTRATION_ROLES.has(slug))
+      return invalid("invalid or reserved role name");
+    roles.set(slug, new Set(role.t3Tools));
+    if (!role.antigravityAgent) continue;
+    if (!laneHook) return invalid("laneHook required for Antigravity agents");
+    const { tools } = role.antigravityAgent;
+    if (new Set(tools).size !== tools.length)
+      return invalid("duplicate Antigravity tool for " + slug);
+    agents.set(slug, { slug, tools, laneHook });
+  }
+  if (!roles.size) return invalid("at least one role required");
+  return { _tag: "loaded", path, sha256, roles, agents };
+}
+
 const RolePolicySchema = Schema.Struct({
   t3Tools: Schema.Array(TrimmedNonEmptyString),
 });
@@ -37,6 +108,7 @@ export type PolicyLoadState =
       readonly _tag: "loaded";
       readonly path: string;
       readonly sha256: string;
+      readonly agents?: ReadonlyMap<string, AgentSpec>;
       readonly roles: ReadonlyMap<string, ReadonlySet<string>>;
     }
   | { readonly _tag: "unset" }
@@ -76,6 +148,8 @@ export function parsePolicyJson(raw: string, path: string, sha256: string): Poli
       reason: cause instanceof Error ? `invalid JSON: ${cause.message}` : "invalid JSON",
     };
   }
+  if (typeof parsed === "object" && parsed !== null && "version" in parsed && parsed.version === 2)
+    return parseV2(parsed, path, sha256);
   const decoded = decodePolicyFile(parsed);
   if (Result.isFailure(decoded)) {
     return {
