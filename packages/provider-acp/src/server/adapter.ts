@@ -12511,8 +12511,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return false;
         });
         const sessionRuntime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
-          // orchestration-bridge seam
-          ...Neon.bindFork(() => runtime),
           instanceId: options.instanceId,
           driver,
           providerSessionId: input.providerSessionId,
@@ -13401,11 +13399,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 Effect.gen(function* () {
                   yield* awaitRuntimeTeardown();
                   // orchestration-bridge seam
-                  yield* Neon.checkFork(
-                    runtime,
-                    forkInput.sourceProviderThread.appThreadId,
-                    forkInput.targetThreadId,
-                  );
+                  yield* Neon.checkNativeFork(runtime, forkInput);
                   useProviderThreadIdentity(forkInput.sourceProviderThread);
                   yield* restartRuntimeAfterTeardownIfRequired(
                     forkInput.sourceProviderThread.appThreadId,

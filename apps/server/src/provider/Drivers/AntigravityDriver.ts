@@ -774,7 +774,7 @@ export const AntigravityDriver: ProviderDriver<
         authMethod: auth.authMethod,
         childProcessSpawner: spawner,
         // orchestration-bridge seam
-        ...Neon.runtimeOptions(activation, spawn),
+        ...(yield* Neon.runtimeOptions(activation, spawn)),
         profileMcpNames,
       }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {

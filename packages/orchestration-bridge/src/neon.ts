@@ -3,6 +3,9 @@ import {
   ProviderSetupError,
   TextGenerationError,
   type ProviderInstanceId,
+  type OrchestrationV2ContextHandoff,
+  type OrchestrationV2ContextTransfer,
+  type OrchestrationV2Run,
 } from "@t3tools/contracts";
 import { AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -93,6 +96,28 @@ const reasons = {
   unreadable_thread_tags: "thread lookup failed",
 };
 
+function makeClassifier(state: PolicyLoadState, lookup: Projection["getThreadShell"] | undefined) {
+  return Effect.fn("OrchestrationBridge.classify")(function* (id: string | null | undefined) {
+    if (!id) return yield* launchFailure("thread not found");
+    if (!lookup) return yield* launchFailure("thread lookup failed");
+    const shell = yield* lookup(ThreadId.make(id)).pipe(
+      Effect.catchCause(() => Effect.fail(launchFailure("thread lookup failed"))),
+    );
+    if (!shell || shell.deletedAt !== null) return yield* launchFailure("thread not found");
+    const decision = evaluateThreadToolPolicy(state, shell.tags ?? []);
+    if (decision.kind === "unmanaged") return undefined;
+    const slug = decision.role ?? "";
+    const shown = roleSlug.test(slug) ? slug : "<invalid>";
+    if (decision.kind === "deny_all")
+      return yield* launchFailure(
+        decision.reason === "unknown_role" ? "unknown role " + shown : reasons[decision.reason],
+      );
+    const spec = state._tag === "loaded" ? state.agents?.get(slug) : undefined;
+    if (!spec) return yield* launchFailure("no Antigravity agent for role " + shown);
+    return spec;
+  });
+}
+
 export const instance = Effect.fn("OrchestrationBridge.neonInstance")(function* (
   profile: string,
   projection: Option.Option<Projection>,
@@ -107,27 +132,7 @@ export const instance = Effect.fn("OrchestrationBridge.neonInstance")(function* 
     }
   }
 
-  const classify = Effect.fn("OrchestrationBridge.classify")(function* (
-    id: string | null | undefined,
-  ) {
-    if (!id) return yield* launchFailure("thread not found");
-    if (Option.isNone(projection)) return yield* launchFailure("thread lookup failed");
-    const shell = yield* projection.value
-      .getThreadShell(ThreadId.make(id))
-      .pipe(Effect.catchCause(() => Effect.fail(launchFailure("thread lookup failed"))));
-    if (!shell || shell.deletedAt !== null) return yield* launchFailure("thread not found");
-    const decision = evaluateThreadToolPolicy(state, shell.tags ?? []);
-    if (decision.kind === "unmanaged") return undefined;
-    const slug = decision.role ?? "";
-    const shown = roleSlug.test(slug) ? slug : "<invalid>";
-    if (decision.kind === "deny_all")
-      return yield* launchFailure(
-        decision.reason === "unknown_role" ? "unknown role " + shown : reasons[decision.reason],
-      );
-    const spec = state._tag === "loaded" ? state.agents?.get(slug) : undefined;
-    if (!spec) return yield* launchFailure("no Antigravity agent for role " + shown);
-    return spec;
-  });
+  const classify = makeClassifier(state, Option.getOrUndefined(projection)?.getThreadShell);
 
   const spawn = Effect.fn("OrchestrationBridge.spawn")(function* (input: {
     readonly cwd: string;
@@ -159,7 +164,7 @@ export const instance = Effect.fn("OrchestrationBridge.neonInstance")(function* 
 
 type Spawn = Effect.Success<ReturnType<typeof instance>>["spawn"];
 type Activation = NonNullable<Effect.Success<ReturnType<Spawn>>>;
-const activation = Symbol("orchestration-bridge activation");
+const activation = Symbol.for("orchestration-bridge activation");
 function binding(value: object): Activation | undefined {
   return (value as { [activation]?: Activation })[activation];
 }
@@ -167,15 +172,23 @@ export function bind(current: Activation | undefined) {
   return current ? { [activation]: current } : {};
 }
 
-export function runtimeOptions<S extends { readonly args: readonly string[] }>(
-  current: Activation | undefined,
-  spawn: S,
-) {
+export const runtimeOptions = Effect.fn("OrchestrationBridge.runtimeOptions")(function* <
+  S extends { readonly args: readonly string[]; readonly env?: NodeJS.ProcessEnv },
+>(current: Activation | undefined, spawn: S) {
   if (!current?.spec) return { ...bind(current), spawn };
+  const env = { ...spawn.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() !== "T3CODE_THREAD_ID") continue;
+    if (env[key] && env[key] !== current.thread)
+      return yield* launchFailure("thread lookup failed");
+    delete env[key];
+  }
+  env.T3CODE_THREAD_ID = current.thread;
   return {
     ...bind(current),
     spawn: {
       ...spawn,
+      env,
       args: [
         ...spawn.args,
         "--log-file",
@@ -185,7 +198,7 @@ export function runtimeOptions<S extends { readonly args: readonly string[] }>(
       ],
     },
   };
-}
+});
 
 export function includeRuntimeBlock(instructions: string) {
   // A role with no workspace facts must not send an empty ACP text block.
@@ -202,42 +215,77 @@ export const mustReplace = Effect.fn("OrchestrationBridge.mustReplace")(function
   const current = binding(runtime);
   if (!current) return false;
   const next = yield* current.classify(thread);
-  return current.thread !== thread || current.spec?.slug !== next?.slug;
+  return (
+    (current.spec !== undefined && current.thread !== thread) || current.spec?.slug !== next?.slug
+  );
 });
 
-export const checkFork = Effect.fn("OrchestrationBridge.checkFork")(function* (
-  runtime: object,
+const checkFork = Effect.fn("OrchestrationBridge.checkFork")(function* (
+  classify: Activation["classify"],
   source: string | null,
   target: string | null,
 ) {
-  const current = binding(runtime);
-  if (!current) return;
-  if (current.spec || (yield* current.classify(source)) || (yield* current.classify(target)))
+  if ((yield* classify(source)) || (yield* classify(target)))
     return yield* launchFailure("fork refused");
 });
 
-// The adapter can replace its ACP runtime while the managed session stays alive.
-const forkRuntime = Symbol("orchestration-bridge fork runtime");
-export function bindFork(runtime: () => object) {
-  return binding(runtime()) ? { [forkRuntime]: runtime } : {};
-}
-
-export const allowPortableFork = Effect.fn("OrchestrationBridge.allowPortableFork")(function* <E>(
-  session: object,
-  source: ThreadId,
-  target: ThreadId,
-  settle: (failure: { signal: string; title: string; error: Error }) => Effect.Effect<void, E>,
+// Direct adapter calls have no turn-start decision. Only the checked pair may skip it.
+const checkedFork = Symbol.for("orchestration-bridge checked fork");
+type ForkPair = Pick<OrchestrationV2ContextTransfer, "sourceThreadId" | "targetThreadId">;
+export const checkNativeFork = Effect.fn("OrchestrationBridge.checkNativeFork")(function* (
+  runtime: object,
+  input: {
+    readonly sourceProviderThread: { readonly appThreadId: ThreadId | null };
+    readonly targetThreadId: ThreadId;
+  },
 ) {
-  const runtime = (session as { [forkRuntime]?: () => object })[forkRuntime];
-  if (!runtime) return true;
-  const result = yield* Effect.result(checkFork(runtime(), source, target));
-  if (result._tag === "Success") return true;
-  yield* settle({
-    signal: "provider-thread-load-failure",
-    title: "Provider turn failed to start",
-    error: result.failure,
+  const current = binding(runtime);
+  if (!current) return;
+  if (current.spec) return yield* launchFailure("fork refused");
+  const source = input.sourceProviderThread.appThreadId;
+  const checked = (input as { [checkedFork]?: ForkPair })[checkedFork];
+  if (checked?.sourceThreadId === source && checked.targetThreadId === input.targetThreadId) return;
+  yield* checkFork(current.classify, source, input.targetThreadId);
+});
+
+export const forkGuard = Effect.fn("OrchestrationBridge.forkGuard")(function* (
+  lookup: Projection["getThreadShell"],
+) {
+  const { state } = yield* policyContext;
+  const classify = makeClassifier(state, lookup);
+  return Effect.fn("OrchestrationBridge.checkRunForks")(function* <E>(
+    run: OrchestrationV2Run,
+    transfers: readonly OrchestrationV2ContextTransfer[],
+    handoffs: readonly OrchestrationV2ContextHandoff[],
+    sideChat: OrchestrationV2ContextHandoff | undefined,
+    settle: (failure: { signal: string; title: string; error: Error }) => Effect.Effect<void, E>,
+  ) {
+    let native: ForkPair | undefined;
+    for (const transfer of transfers) {
+      if (transfer.type !== "fork" || transfer.targetThreadId !== run.threadId) continue;
+      // Dispatch can already have consumed a portable transfer. Its undelivered
+      // handoff may also be carried forward to a later run after refusal.
+      if (
+        transfer.targetRunId !== run.id &&
+        sideChat?.transferId !== transfer.id &&
+        !handoffs.some((handoff) => handoff.transferId === transfer.id)
+      )
+        continue;
+      const { sourceThreadId, targetThreadId } = transfer;
+      const result = yield* Effect.result(checkFork(classify, sourceThreadId, targetThreadId));
+      if (result._tag === "Failure") {
+        yield* settle({
+          signal: "provider-thread-load-failure",
+          title: "Provider turn failed to start",
+          error: result.failure,
+        });
+        return undefined;
+      }
+      if (transfer.targetRunId === run.id && transfer.status === "pending")
+        native = { sourceThreadId, targetThreadId };
+    }
+    return native ? { [checkedFork]: native } : {};
   });
-  return false;
 });
 
 type Client = AcpClient["Service"];

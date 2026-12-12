@@ -35,6 +35,11 @@ const changes = [
   ["lane-state", "lane;state"],
   [/D:.*\.exe/, "D:\\\\"],
   [/D:.*lane-state/, "D:\\\\"],
+  ...["D:\\.", "D:\\..", "D:\\x\\..", "D:\\x\\.\\..", "D:\\x\\\\y", "D:\\x\\"].flatMap((path) =>
+    [/D:.*\.exe/, /D:.*lane-state/].map(
+      (match) => [match, JSON.stringify(path).slice(1, -1)] as const,
+    ),
+  ),
 ] as const;
 it.effect("TF6: C2 startup log, agent/hook bytes, N1-N14 warnings and fail-closed visibility", () =>
   Effect.gen(function* () {

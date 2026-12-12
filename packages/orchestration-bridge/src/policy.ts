@@ -50,7 +50,13 @@ export type AgentSpec = {
 
 export const roleSlug = /^[a-z][a-z0-9-]{0,62}$/;
 const commandPath = Schema.String.check(
-  Schema.isPattern(/^[A-Za-z]:\\(?!\\)[^"\x00-\x20/;,=^&|<>()%!:]+$/),
+  Schema.isPattern(/^[A-Za-z]:\\[^"\x00-\x20/;,=^&|<>()%!:]+$/),
+  Schema.makeFilter((path) =>
+    path
+      .slice(3)
+      .split("\\")
+      .every((part) => part !== "" && part !== "." && part !== ".."),
+  ),
 );
 const PolicyV2 = Schema.Struct({
   version: Schema.Literal(2),

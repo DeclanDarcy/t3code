@@ -435,6 +435,8 @@ export const layer: Layer.Layer<
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    // orchestration-bridge seam
+    const checkRunForks = yield* Neon.forkGuard(projectionStore.findThread);
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
@@ -942,6 +944,15 @@ export const layer: Layer.Layer<
           });
         },
       );
+      // orchestration-bridge seam
+      const forkCheck = yield* checkRunForks(
+        run,
+        projection.contextTransfers,
+        handoffs,
+        sideChatHandoff,
+        settleStartFailure,
+      );
+      if (!forkCheck) return;
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS
@@ -1973,6 +1984,8 @@ export const layer: Layer.Layer<
             )).messages.find((message) => message.id === sourceRun.userMessageId);
             const forked = yield* Effect.result(
               session.forkThread({
+                // orchestration-bridge seam
+                ...forkCheck,
                 sourceProviderThread,
                 sourceProviderTurns: sourceProjection.providerTurns.filter(
                   (turn) =>
@@ -2014,16 +2027,6 @@ export const layer: Layer.Layer<
               ])),
             };
           }
-          // orchestration-bridge seam
-          if (
-            !(yield* Neon.allowPortableFork(
-              session,
-              nativeForkTransfer.sourceThreadId,
-              projection.thread.id,
-              settleStartFailure,
-            ))
-          )
-            return undefined;
           const nativeForkFailed = nativeForkFailure !== undefined;
           const sourceItems = yield* ContextHandoffService.readForkHistoryItems(
             projectionStore,

@@ -14,7 +14,13 @@ const agent = arg("--agent");
 const record = (event) =>
   NodeFS.appendFileSync(NodePath.join(root, "safe.jsonl"), JSON.stringify(event) + "\n");
 const mode = () => NodeFS.readFileSync(NodePath.join(root, "mode"), "utf8");
-record({ args, cwd: process.cwd(), names: Object.keys(process.env).sort() });
+const thread = process.env.T3CODE_THREAD_ID;
+record({
+  args,
+  cwd: process.cwd(),
+  names: Object.keys(process.env).sort(),
+  thread: thread && /^mcp:(?:neon-\d+|fork|conflict)$/.test(thread) ? thread : null,
+});
 if (args.includes("--login")) process.exit(1);
 if (args[0] === "usage") {
   const expected = NodePath.join(root, "user");
@@ -179,7 +185,10 @@ for await (const raw of input) {
       authMethods: [{ id: "oauth-personal", name: "Fixture" }],
     });
   } else if (["session/new", "session/load", "session/resume", "session/fork"].includes(method)) {
-    sessionId = params.sessionId ?? NodeCrypto.randomUUID();
+    sessionId =
+      method === "session/fork"
+        ? NodeCrypto.randomUUID()
+        : (params.sessionId ?? NodeCrypto.randomUUID());
     opens++;
     const retry = scenario === "auth-retry" && opens === 1;
     if (log && scenario !== "no-file") {
@@ -217,7 +226,7 @@ for await (const raw of input) {
       continue;
     }
     answer(id, {
-      ...(method === "session/new" ? { sessionId } : {}),
+      ...(method === "session/new" || method === "session/fork" ? { sessionId } : {}),
       configOptions,
       models: {
         currentModelId: "gemini-test",
