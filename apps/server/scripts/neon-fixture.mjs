@@ -68,12 +68,16 @@ const server = NodeHttp.createServer(async (req, res) => {
     res.writeHead(404).end();
     return;
   }
-  if (scenario === "hang") return;
+  if (scenario === "hang" || (scenario === "not-found-then-hang" && attempts > 1)) return;
+  if (scenario === "delayed-not-found") {
+    res.writeHead(400).end('{"code":"not_found"}');
+    return;
+  }
+  if (scenario === "connection-error" || (scenario === "retry" && attempts === 1)) {
+    req.socket.destroy();
+    return;
+  }
   if (scenario === "retry") {
-    if (attempts === 1) {
-      req.socket.destroy();
-      return;
-    }
     if (attempts === 2) {
       res.writeHead(404).end();
       return;
@@ -87,7 +91,7 @@ const server = NodeHttp.createServer(async (req, res) => {
       return;
     }
   }
-  if (scenario === "404") {
+  if (scenario === "404" || scenario === "not-found-then-hang") {
     res.writeHead(404).end();
     return;
   }
@@ -130,7 +134,12 @@ const server = NodeHttp.createServer(async (req, res) => {
     scenario === "default"
       ? { config: { builtinAgent: {} } }
       : {
-          name: scenario === "wrong-name" ? "other" : agent,
+          name:
+            scenario === "no-agent-fields"
+              ? undefined
+              : scenario === "wrong-name"
+                ? "other"
+                : agent,
           config: { agentConfig },
           ...(scenario === "short-path" ? { customizationDiscovery: discovery } : {}),
         };
@@ -198,7 +207,8 @@ for await (const raw of input) {
           opens === 1 && scenario !== "no-port"
             ? line("Language server listening on random port at " + port + " for HTTP")
             : "";
-        segment += line("ACP Request received: " + method);
+        const request = "ACP Request received: " + method;
+        segment += scenario === "no-request" ? request + "\r\n" : line(request);
         segment += line("ACP Request received: session/set_model");
         if (
           ["fallback", "other-fallback"].includes(scenario) ||
@@ -214,7 +224,8 @@ for await (const raw of input) {
           const created = line(
             "Created conversation " + (scenario === "wrong-id" ? "different" : sessionId),
           );
-          if (scenario === "late") setTimeout(() => NodeFS.appendFileSync(log, created), 5500);
+          if (scenario === "late" || scenario === "delayed-not-found")
+            setTimeout(() => NodeFS.appendFileSync(log, created), scenario === "late" ? 5500 : 250);
           else segment += created;
           if (scenario === "two-ids") segment += created;
         }

@@ -727,3 +727,99 @@ src/ws.test.ts
 - **EK3 disposition:** Does the OPO accept the two head-only batch timeouts (`PeerClientPairing.test.ts:161` and `WorkflowRuntime.test.ts:101`) as additional exceptions, or request a separate investigation? Neither is named in RB11, RB15 or RB18 E3. Both passed in case and file isolates at both revisions. I left the upstream code, fixtures and timeouts unchanged and do not claim EK3 passed.
 
 B3B-NF-FIX4-DONE 480cda8439b315143e2e48d382dca510e117b65e
+
+## NF-fix5
+
+`o-b3b-nf-fix5` from `85d1c9f4e3`, RB20. Implementation and synthetic tests: `ab7b20447e41977d25711e9d8c53526b3264bc6c`. No upstream production edits.
+
+### Refusals
+
+`src/neonEvidence.ts` reports `Orchestration agent check: no evidence (log: <log>; port: <port>; metadata: <meta>; polls <n>)`. Before the closing parenthesis it appends `; first ready <ms> ms` and `; port at <ms> ms`, in that order, only for milestones observed. Both times are integer milliseconds since entering `verify`.
+
+- Log: last completed read, `no request line`, `no matching conversation` (new only), `<k> conversation lines` (immediate refusal) or `ready`. Port: `none` or `seen` over the window. Only the current read's port can be used for metadata.
+- Metadata: `not called`, `connection error`, `not found` (404 or Connect `not_found`), `no agent fields` (200 without name or builtin), or `aborted` (interrupted in flight). A poll completes after the log decision and any required metadata result, before the retry wait. The first duplicate-ID read counts; an interrupted call does not.
+- No log text, IDs, port numbers or response bodies enter this message. The check order, other refusals, pass conditions, 100 ms retry interval and 5 s window are unchanged.
+
+### TF7 expectations
+
+Full messages in `apps/server/src/provider/Drivers/Neon.test.ts`; `\d+` denotes variable integers only. All nine rows retain the no-prompt and private-marker assertions. The synthetic `apps/server/scripts/neon-fixture.mjs` delays the matching conversation by 250 ms for `delayed-not-found` and returns Connect `not_found` on every call, separately from the HTTP 404 row.
+
+| Mode                | Expected message                                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-id`             | `Orchestration agent check: no evidence (log: no matching conversation; port: seen; metadata: not called; polls \d+; port at \d+ ms)`       |
+| `wrong-id`          | `Orchestration agent check: no evidence (log: no matching conversation; port: seen; metadata: not called; polls \d+; port at \d+ ms)`       |
+| `two-ids`           | `Orchestration agent check: no evidence (log: 2 conversation lines; port: seen; metadata: not called; polls 1; port at \d+ ms)`             |
+| `late`              | `Orchestration agent check: no evidence (log: no matching conversation; port: seen; metadata: not called; polls \d+; port at \d+ ms)`       |
+| `no-port`           | `Orchestration agent check: no evidence (log: ready; port: none; metadata: not called; polls \d+; first ready \d+ ms)`                      |
+| `404`               | `Orchestration agent check: no evidence (log: ready; port: seen; metadata: not found; polls \d+; first ready \d+ ms; port at \d+ ms)`       |
+| `hang`              | `Orchestration agent check: no evidence (log: ready; port: seen; metadata: aborted; polls 0; first ready \d+ ms; port at \d+ ms)`           |
+| `no-agent-fields`   | `Orchestration agent check: no evidence (log: ready; port: seen; metadata: no agent fields; polls \d+; first ready \d+ ms; port at \d+ ms)` |
+| `delayed-not-found` | `Orchestration agent check: no evidence (log: ready; port: seen; metadata: not found; polls \d+; first ready \d+ ms; port at \d+ ms)`       |
+
+### Observed — upstream port wait
+
+`apps/server/src/provider/acp/AntigravityAcpSupport.ts:712-725`: `waitForAntigravityProfileMcpServers` skips the log if there are no profile MCP names. Otherwise it reads once, with **no wait for the port line and no polling**. An unreadable log or absent/invalid port returns immediately. The 250 ms spacing and 10 s timeout at `:727-748` apply only to `GetMcpServerStates` after the port is known.
+
+### Verification
+
+NF-fix4's isolated environment with Node 26.14.0, `<tmp>` = `D:\orch-dev\tmp\nff5` (also TEMP/TMP), synthetic home `<tmp>\user`, `<logs>` = `<tmp>\logs` (commands, PIDs, exits and output), `vp` = `node node_modules/vite-plus/bin/vp`. Synthetic logs and dynamically assigned loopback fixtures only. No live instance or provider, no EK3 batch.
+
+- `node D:\orch-dev\tools\pnpm-12.26.0\node_modules\pnpm\bin\pnpm.mjs install --offline --frozen-lockfile --store-dir D:\orch-dev\pnpm-store --config.minimumReleaseAge=0`: 2,106 packages, 0 downloads, exit 0. `vp fmt --write apps/server/src/provider/Drivers/Neon.test.ts apps/server/scripts/neon-fixture.mjs packages/orchestration-bridge/src/neonEvidence.ts`: 3 files, exit 0.
+- `vp test run packages/orchestration-bridge/src --no-cache --fileParallelism --maxWorkers=3 --reporter=json --outputFile=<logs>\bridge.json`: 18/18 passed in 6 files, exit 0.
+- `vp test run apps/server/src/provider/Drivers/Neon.test.ts --no-cache --maxWorkers=1 --reporter=default --reporter=json --outputFile.json=<logs>\neon.json`: 101/101 passed in 1 file, including 39 TF7 cases and all 9 rows above, exit 0.
+- `node <tmp>\probe.mjs`: 3/3 scratch checks, exit 0. Empty new log and wrong-sequence resume both reported `no request line`, respectively without and with a port; a dropped loopback request reported `connection error`.
+- `vp run --no-cache --filter <package> typecheck` for `@t3tools/orchestration-bridge` and `t3`: 2/2 exit 0. `vp run --no-cache lint packages/orchestration-bridge apps/server`: 1,721 files, 10 warnings outside the edited files, 0 errors, exit 0.
+- **EK4:** `git diff --check 85d1c9f4e3...HEAD`, `git diff --check` and `git diff --exit-code 85d1c9f4e3...HEAD -- packages/contracts pnpm-lock.yaml packages/orchestration-bridge/SEAMS.md`: empty, exit 0. `git grep -n -F '// orchestration-bridge seam' HEAD -- <NF files>` compared by path and marker line with the B3b-NF inventory: 47/47 across 11 files, 0 differences, exit 0.
+- **EK5:** `git status --porcelain --untracked-files=all`: 0 entries, exit 0 after implementation; repeat after the hand-in commit.
+
+B3B-NF-FIX5-DONE ab7b20447e41977d25711e9d8c53526b3264bc6c
+
+### Fix round 1
+
+RB21, from `e6fd3a9e0c`; implementation and tests `e00e1423cca332bb23b6d2be5b55268ae6d82205`.
+
+**J1–J2.** After `log: <state>` and before `port:`, every refusal above now includes `lines <n>; parsed <m>; requests <r>; conversation lines <c>`. The integers come from the last completed file read, not a sum across polls. With no completed read all four are zero. They count all lines, those matching the log prefix, opening requests (new/load/resume/fork only), and all recognized conversation lines, including those outside a segment. `log: <k> conversation lines` still counts only the matching segment. No change to the decision, check order, 100 ms interval or 5 s window.
+
+**J3.** Exact TF7 counts for the four fields, in message order. All 11 rows check the full text, no prompt and no private response marker in fixture events.
+
+| Mode                                                                            | lines | parsed | requests | conversation lines |
+| ------------------------------------------------------------------------------- | ----: | -----: | -------: | -----------------: |
+| `no-request` (new)                                                              |     4 |      3 |        0 |                  1 |
+| `no-id`, `late`                                                                 |     3 |      3 |        1 |                  0 |
+| `wrong-id`                                                                      |     4 |      4 |        1 |                  1 |
+| `two-ids`                                                                       |     5 |      5 |        1 |                  2 |
+| `no-port`                                                                       |     3 |      3 |        1 |                  1 |
+| `connection-error` (new), `404`, `delayed-not-found`, `hang`, `no-agent-fields` |     4 |      4 |        1 |                  1 |
+
+- `no-request`: the request lacks the log prefix, leaving the conversation outside a segment. Expected: `Orchestration agent check: no evidence (log: no request line; lines 4; parsed 3; requests 0; conversation lines 1; port: seen; metadata: not called; polls \d+; port at \d+ ms)`.
+- `connection-error`: the fixture destroys each metadata socket. Expected: `Orchestration agent check: no evidence (log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: connection error; polls \d+; first ready \d+ ms; port at \d+ ms)`.
+
+**Verification.** Same isolated setup and commands as NF-fix5 above, reusing the offline install, with `r1-` log and report names under `D:\orch-dev\tmp\nff5\logs`. Only synthetic inputs.
+
+- `vp test run packages/orchestration-bridge/src`: 18/18 passed, 6 files, exit 0. `vp test run apps/server/src/provider/Drivers/Neon.test.ts`: 103/103 passed in 1 file, including 41 TF7 cases and all 11 rows above, exit 0.
+- `node <tmp>\r1-probe.mjs`: 2/2 passed, exit 0. Cancellation before reading gave 0/0/0/0. A file with all four opening methods, an orphan conversation and two conversations in the matching segment gave 12/10/4/4 and `log: 2 conversation lines`.
+- Both filtered typechecks exited 0. Lint: 1,721 files, 10 warnings outside the changed files, 0 errors, exit 0. Format: 3 files, exit 0.
+- EK4: clean diff checks and no protected changes against both `e6fd3a9e0c` and `85d1c9f4e3`, exit 0. Inventory unchanged, 47/47 marker positions across 11 files, 0 differences. EK5: empty porcelain after implementation, exit 0; repeated after hand-in.
+
+B3B-NF-FIX5-R1-DONE e00e1423cca332bb23b6d2be5b55268ae6d82205
+
+### Fix round 2
+
+RB22, from `12215ee454`; implementation and tests `5f2dda8e99c6077327a3575f5c2289b6a36a7cbd`.
+
+**K1.** When a metadata retry is interrupted, `verify` keeps the last completed outcome (`connection error`, `not found` or `no agent fields`) and inserts `; aborted in flight` immediately after `polls <p>`. Without any completed metadata call the message remains `metadata: aborted` without that suffix, even if log-only polls completed. The interrupted call is not counted. No change to the decision, check order, 100 ms interval or 5 s window.
+
+**K2.** The new TF7 row `not-found-then-hang` returns HTTP 404 once, then leaves the retry open until the deadline. Its required message is `Orchestration agent check: no evidence (log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not found; polls [1-9]\d*; aborted in flight; first ready \d+ ms; port at \d+ ms)`.
+
+- Full-window retry rows now require positive poll counts. `two-ids` and `hang` still require exactly 1 and 0 respectively.
+- Only `connection-error`, `404`, `delayed-not-found` and `no-agent-fields` allow the suffix to vary: the deadline can fall between calls or during a retry. `delayed-not-found` parses both millisecond values and requires `first ready > port at`. All 12 rows check the full message, zero prompts and no private response marker in fixture events.
+
+**Verification.** Same isolated setup and commands as NF-fix5, reusing the offline install, with `r2-` logs and reports under `D:\orch-dev\tmp\nff5\logs`. Synthetic inputs only.
+
+- `vp test run packages/orchestration-bridge/src`: 18/18 passed in 6 files, exit 0. Vitest reported a 10 s close timeout after the tests completed; the runner exited and no direct child remained.
+- `vp test run apps/server/src/provider/Drivers/Neon.test.ts`: 104/104 passed in 1 file, including 42 TF7 cases and all 12 diagnostic rows, exit 0.
+- `node <tmp>\r2-probe.mjs`: 4/4 passed, exit 0. With two different completed outcomes followed by cancellation during request three, the last outcome was retained with `polls 2; aborted in flight` for all three failure kinds. A subsequent duplicate-conversation refusal after a 404 had no abort suffix.
+- Both filtered typechecks exited 0. Lint: 1,721 files, 10 warnings outside the changed files, 0 errors, exit 0. Format: 3 files, exit 0.
+- EK4: clean diff checks and no protected changes against both `12215ee454` and `85d1c9f4e3`, exit 0. Inventory unchanged, 47/47 marker positions across 11 files, 0 differences. EK5: empty porcelain after implementation, exit 0; repeated after hand-in.
+
+B3B-NF-FIX5-R2-DONE 5f2dda8e99c6077327a3575f5c2289b6a36a7cbd
