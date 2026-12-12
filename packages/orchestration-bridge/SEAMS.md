@@ -4,7 +4,7 @@ Base upstream commit: `9856991e8950606f260e5dbf7a21fd41a8795b58`.
 
 Every hand-written upstream edit outside `packages/orchestration-bridge/` (excluding package wiring in `apps/server/package.json`, `apps/web/package.json`, `pnpm-lock.yaml`, regenerated i18n catalogs listed below, and test files) is marked in source with `// orchestration-bridge seam` and listed below with its current file and line, seam group, purpose, and the `9856991` site it replaces or extends.
 
-## Seam inventory (44 marked sites across 8 files)
+## B2 seam inventory (44 marked sites across 8 files)
 
 | Seam      | File                                                         | Line   | Purpose                                                                                                                                                                                                                                                                                 | `9856991` site                                                                  |
 | --------- | ------------------------------------------------------------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
@@ -74,3 +74,45 @@ JSON catalogs cannot carry `// orchestration-bridge seam` markers. The 5 new key
 - `apps/server/package.json`: adds `"@t3tools/orchestration-bridge": "workspace:*"` in `devDependencies` (matching `@t3tools/shared` and `@t3tools/ssh`).
 - `apps/web/package.json`: adds `"@t3tools/orchestration-bridge": "workspace:*"` in `dependencies`.
 - `pnpm-lock.yaml`: lockfile update for the new workspace package.
+
+## B3b-NF seam inventory (37 marked sites across 9 files)
+
+Line numbers point to the marker. Base lines are the corresponding upstream locations at `81bb9eddb4`. The B2 inventory above is unchanged.
+
+1. `apps/server/src/server.ts:265` (base :265) — Register the existing policy service.
+2. `apps/server/src/server.ts:845` (base :842) — Provide the same memoized policy layer as MCP, and the live thread projection, to provider hydration.
+3. `apps/server/src/provider/antigravityAuthSupport.ts:4` (base :4) — Import the bridge's profile check.
+4. `apps/server/src/provider/antigravityAuthSupport.ts:574` (base :572) — Check the isolated profile and bypass both user configuration import routes.
+5. `apps/server/src/provider/Drivers/AntigravityDriver.ts:1` (base :1) — Register the Neon adapter hooks.
+6. `apps/server/src/provider/Drivers/AntigravityDriver.ts:3` (base :1) — Register the projection service.
+7. `apps/server/src/provider/Drivers/AntigravityDriver.ts:73` (base :68) — Reuse T3's append-capability predicate.
+8. `apps/server/src/provider/Drivers/AntigravityDriver.ts:455` (base :448) — Bind the instance profile and seed policy agents.
+9. `apps/server/src/provider/Drivers/AntigravityDriver.ts:652` (base :640) — Use the captured isolation decision during profile preparation.
+10. `apps/server/src/provider/Drivers/AntigravityDriver.ts:660` (base :646) — Keep profile refusals in the driver's setup error channel.
+11. `apps/server/src/provider/Drivers/AntigravityDriver.ts:763` (base :748) — Classify the server thread and check the workspace before spawn.
+12. `apps/server/src/provider/Drivers/AntigravityDriver.ts:776` (base :759) — Select the argv and per-runtime evidence binding.
+13. `apps/server/src/provider/Drivers/AntigravityDriver.ts:801` (base :781) — Keep the binding through runtime wrappers.
+14. `apps/server/src/provider/Drivers/AntigravityDriver.ts:1304` (base :1284) — Redirect both user-skill directory probes and the skills configuration probe to instance-local space.
+15. `packages/provider-acp/src/server/AcpSessionRuntime.ts:32` (base :32) — Register the request guard.
+16. `packages/provider-acp/src/server/AcpSessionRuntime.ts:1818` (base :1814) — Guard the actual ACP client, including auth retries and implicit session creation.
+17. `packages/provider-acp/src/server/adapter.ts:151` (base :151) — Register the runtime hooks.
+18. `packages/provider-acp/src/server/adapter.ts:153` (base :151) — Reuse the workspace facts renderer.
+19. `packages/provider-acp/src/server/adapter.ts:10006` (base :10000) — Replace a process whose role changed before a fresh session.
+20. `packages/provider-acp/src/server/adapter.ts:11214` (base :11203) — Keep user text without the orchestration instructions.
+21. `packages/provider-acp/src/server/adapter.ts:11225` (base :11211) — Select only workspace facts for roles.
+22. `packages/provider-acp/src/server/adapter.ts:11241` (base :11221) — Omit an empty facts block.
+23. `packages/provider-acp/src/server/adapter.ts:11279` (base :11258) — Reclassify on restart, load and resume; never reuse a differently bound process.
+24. `packages/provider-acp/src/server/adapter.ts:13360` (base :13335) — Exclude local refusals from rollback retry.
+25. `packages/provider-acp/src/server/adapter.ts:13401` (base :13373) — Refuse role forks at either endpoint before opening a session.
+26. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1` (base :1) — Import the refusal predicate.
+27. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1303` (base :1301) — Settle open refusals instead of replaying the effect.
+28. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1462` (base :1453) — Settle load refusals without replay.
+29. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1991` (base :1977) — Stop before the portable fork fallback.
+30. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:2335` (base :2318) — Stop before abandoning the native session for a fresh one.
+31. `packages/provider-core/src/server/failure.ts:1` (base :1) — Import the typed refusal predicate.
+32. `packages/provider-core/src/server/failure.ts:131` (base :129) — Expose only the bridge's local refusal through curated provider errors.
+33. `apps/server/src/provider/AntigravityInstallation.ts:2` (base :2) — Register the refusal mapper.
+34. `apps/server/src/provider/AntigravityInstallation.ts:1059` (base :1057) — Preserve profile findings on installation verification failure.
+35. `apps/server/src/textGeneration/AntigravityTextGeneration.ts:1` (base :1) — Import the helper check.
+36. `apps/server/src/textGeneration/AntigravityTextGeneration.ts:142` (base :139) — Capture text-generation isolation at service construction.
+37. `apps/server/src/textGeneration/AntigravityTextGeneration.ts:155` (base :150) — Check before the generic helper availability error can hide findings.
