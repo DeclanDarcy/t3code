@@ -727,3 +727,465 @@ src/ws.test.ts
 - **EK3 disposition:** Does the OPO accept the two head-only batch timeouts (`PeerClientPairing.test.ts:161` and `WorkflowRuntime.test.ts:101`) as additional exceptions, or request a separate investigation? Neither is named in RB11, RB15 or RB18 E3. Both passed in case and file isolates at both revisions. I left the upstream code, fixtures and timeouts unchanged and do not claim EK3 passed.
 
 B3B-NF-FIX4-DONE 480cda8439b315143e2e48d382dca510e117b65e
+
+---
+
+# B3b-NF-opt
+
+`o-b3b-nf-opt` from fork main `85d1c9f4e3`. Implementation and new tests: `39046346302fd4e54d93da6ed5a91139c039fc12`. Authority: Orchestration `fd366d9:design/briefs/B3b-NF-opt.md` and `AUDIT.md` `NF-A11` (`:31`, §9.2 `:395-419`). Three zero-seam optimizations inside `packages/orchestration-bridge/src/` (`neonEvidence.ts`, `neon.ts`, `neonFiles.ts`); zero upstream production edits, zero existing test edits, zero contract or lockfile changes. The record commit changes only this file.
+
+## EO1 — Interleaved harness measurements (`85d1c9f4e3` vs candidate)
+
+- **Harness:** `apps/server/src/provider/Drivers/NeonPerf.test.ts` (new file), run identically against pure `85d1c9f4e3` (`D:\orch-dev\tmp\nfopt\base`, verified blob-for-blob against `85d1c9f4e3`) and the candidate (`D:\orch-dev\tmp\nfopt\cand`) on the same drive (`D:`) via `vp test run apps/server/src/provider/Drivers/NeonPerf.test.ts --no-cache --maxWorkers=1` in a scrubbed synthetic environment (`TEMP`/`TMP`/`HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA` under `D:\orch-dev\tmp\nfopt`, `CI=1`, `VP_REMOTE_CACHE=off`).
+- **Schedule:** 4 ABBA interleaved pairs (`base-1, cand-1, cand-2, base-2, base-3, cand-3, cand-4, base-4`), 1 warmup + 20 timed samples per case per run (80 pooled samples per side per case), nearest-rank p50, p95, and max. Host load (`CPU% / cargo / rustc / node`) sampled via `Win32_Processor` + `Get-Process` immediately before and after each run. Raw JSONL, logs, and `summary.json`: `D:\orch-dev\b3b-logs\nf\opt\ab-v2\` (an earlier 3-pair ABAB campaign `ab-v1`, N=60/side, confirmed the same directional deltas across all cases).
+- **Observed:** Sibling `cargo`/`rustc` builds ran on the shared host during pairs 1–4 (`cargo=2`, `rustc=0–2`, CPU spikes to 59–85% on `cand-2`, `base-2`, `base-3`, `base-4`). Both pooled (N=80) and median-of-runs statistics are reported so load-spiked runs remain visible without hiding tail samples.
+
+### Case 1: `first-role-open` (`neon-fixture.mjs` `"normal"`, 120 KiB `prefix.md`, 1 extra root)
+
+| Run                    | Side | Samples |   p50 (ms) |   p95 (ms) |   max (ms) |  mean (ms) | Load start (CPU% / cargo / rustc / node)          | Load end         |
+| ---------------------- | ---- | ------: | ---------: | ---------: | ---------: | ---------: | ------------------------------------------------- | ---------------- |
+| base-1                 | base |      20 |     119.58 |     133.67 |     138.67 |     120.41 | 21% / 0 / 0 / 11                                  | 25% / 0 / 0 / 11 |
+| cand-1                 | cand |      20 |     122.89 |     149.25 |     152.02 |     126.46 | 26% / 0 / 0 / 11                                  | 22% / 2 / 2 / 11 |
+| cand-2                 | cand |      20 |     139.75 |     162.08 |     342.69 |     151.03 | 29% / 2 / 2 / 11                                  | 79% / 2 / 1 / 9  |
+| base-2                 | base |      20 |     368.59 |     971.31 |     984.43 |     443.01 | 59% / 2 / 1 / 9                                   | 27% / 2 / 0 / 9  |
+| base-3                 | base |      20 |     133.03 |     165.19 |     166.71 |     139.26 | 35% / 2 / 0 / 9                                   | 85% / 2 / 0 / 9  |
+| cand-3                 | cand |      20 |     117.72 |     128.99 |     134.25 |     120.28 | 34% / 2 / 0 / 9                                   | 28% / 2 / 0 / 9  |
+| cand-4                 | cand |      20 |     119.39 |     128.94 |     156.16 |     122.06 | 28% / 2 / 0 / 9                                   | 35% / 2 / 0 / 9  |
+| base-4                 | base |      20 |     123.13 |     155.01 |     168.21 |     129.24 | 40% / 2 / 0 / 9                                   | 76% / 2 / 0 / 9  |
+| **base pooled (N=80)** | base |      80 | **127.64** | **649.10** | **984.43** | **207.98** | median-of-runs p50=123.13, p95=155.01, max=166.71 |                  |
+| **cand pooled (N=80)** | cand |      80 | **124.26** | **156.16** | **342.69** | **129.96** | median-of-runs p50=119.39, p95=128.99, max=152.02 |                  |
+
+Delta (cand − base, pooled): p50 **−3.38 ms (−2.6%)**, p95 **−492.94 ms (−75.9%)** (median-of-runs p50 **−3.74 ms / −3.0%**, p95 **−26.02 ms / −16.8%**; `base-2` caught a 59% CPU cargo burst).
+
+### Case 2: `first-role-open-retry` (`neon-fixture.mjs` `"retry"`, 4 transient metadata retries)
+
+| Run                    | Side | Samples |   p50 (ms) |   p95 (ms) |    max (ms) |  mean (ms) | Load start (CPU% / cargo / rustc / node)          | Load end         |
+| ---------------------- | ---- | ------: | ---------: | ---------: | ----------: | ---------: | ------------------------------------------------- | ---------------- |
+| base-1                 | base |      20 |     554.73 |     562.92 |      578.82 |     555.59 | 21% / 0 / 0 / 11                                  | 25% / 0 / 0 / 11 |
+| cand-1                 | cand |      20 |     206.19 |     221.84 |      226.44 |     207.86 | 26% / 0 / 0 / 11                                  | 22% / 2 / 2 / 11 |
+| cand-2                 | cand |      20 |     245.70 |    1012.56 |     1320.53 |     454.83 | 29% / 2 / 2 / 11                                  | 79% / 2 / 1 / 9  |
+| base-2                 | base |      20 |     568.85 |    1065.91 |     1994.19 |     692.13 | 59% / 2 / 1 / 9                                   | 27% / 2 / 0 / 9  |
+| base-3                 | base |      20 |     561.76 |     591.28 |      596.85 |     565.65 | 35% / 2 / 0 / 9                                   | 85% / 2 / 0 / 9  |
+| cand-3                 | cand |      20 |     210.47 |     232.63 |      233.14 |     209.78 | 34% / 2 / 0 / 9                                   | 28% / 2 / 0 / 9  |
+| cand-4                 | cand |      20 |     210.45 |     228.86 |      420.59 |     220.59 | 28% / 2 / 0 / 9                                   | 35% / 2 / 0 / 9  |
+| base-4                 | base |      20 |     556.66 |     584.55 |      591.55 |     559.38 | 40% / 2 / 0 / 9                                   | 76% / 2 / 0 / 9  |
+| **base pooled (N=80)** | base |      80 | **560.73** | **667.63** | **1994.19** | **593.19** | median-of-runs p50=556.66, p95=584.55, max=591.55 |                  |
+| **cand pooled (N=80)** | cand |      80 | **214.62** | **599.16** | **1320.53** | **273.27** | median-of-runs p50=210.45, p95=228.86, max=233.14 |                  |
+
+Delta (cand − base, pooled): p50 **−346.11 ms (−61.7%)**, p95 **−68.47 ms (−10.3%)** (median-of-runs p50 **−346.21 ms / −62.2%**, p95 **−355.69 ms / −60.8%**; `cand-2` caught the 79% CPU `cargo`/`rustc` burst mid-run).
+
+### Case 3: `restart-plus-resume` (`neon-fixture.mjs` `"normal"`, interrupt -> `forgetLoadedProviderThread` -> `resumeThread`)
+
+| Run                    | Side | Samples |   p50 (ms) |   p95 (ms) |   max (ms) |  mean (ms) | Load start (CPU% / cargo / rustc / node)          | Load end         |
+| ---------------------- | ---- | ------: | ---------: | ---------: | ---------: | ---------: | ------------------------------------------------- | ---------------- |
+| base-1                 | base |      20 |     133.23 |     146.73 |     159.09 |     135.35 | 21% / 0 / 0 / 11                                  | 25% / 0 / 0 / 11 |
+| cand-1                 | cand |      20 |     124.21 |     130.12 |     141.53 |     125.39 | 26% / 0 / 0 / 11                                  | 22% / 2 / 2 / 11 |
+| cand-2                 | cand |      20 |     178.31 |     642.98 |     930.91 |     299.01 | 29% / 2 / 2 / 11                                  | 79% / 2 / 1 / 9  |
+| base-2                 | base |      20 |     129.11 |     143.60 |     154.70 |     131.99 | 59% / 2 / 1 / 9                                   | 27% / 2 / 0 / 9  |
+| base-3                 | base |      20 |     138.78 |     153.82 |     200.38 |     142.75 | 35% / 2 / 0 / 9                                   | 85% / 2 / 0 / 9  |
+| cand-3                 | cand |      20 |     124.10 |     128.88 |     129.59 |     124.27 | 34% / 2 / 0 / 9                                   | 28% / 2 / 0 / 9  |
+| cand-4                 | cand |      20 |     123.64 |     138.34 |     140.34 |     125.66 | 28% / 2 / 0 / 9                                   | 35% / 2 / 0 / 9  |
+| base-4                 | base |      20 |     141.84 |     173.38 |     174.44 |     147.70 | 40% / 2 / 0 / 9                                   | 76% / 2 / 0 / 9  |
+| **base pooled (N=80)** | base |      80 | **135.93** | **165.99** | **200.38** | **139.45** | median-of-runs p50=133.23, p95=146.73, max=159.09 |                  |
+| **cand pooled (N=80)** | cand |      80 | **125.10** | **396.55** | **930.91** | **168.58** | median-of-runs p50=124.10, p95=130.12, max=140.34 |                  |
+
+Delta (cand − base, pooled): p50 **−10.83 ms (−8.0%)**, p95 **+230.57 ms (+138.9%)** (median-of-runs p50 **−9.13 ms / −6.9%**, p95 **−16.61 ms / −11.3%**; `cand-2` caught the 79% CPU `cargo`/`rustc` spike across samples 1–5).
+
+### Case 4: `restart-plus-resume-retry` (`neon-fixture.mjs` `"retry"`)
+
+| Run                    | Side | Samples |   p50 (ms) |   p95 (ms) |   max (ms) |  mean (ms) | Load start (CPU% / cargo / rustc / node)          | Load end         |
+| ---------------------- | ---- | ------: | ---------: | ---------: | ---------: | ---------: | ------------------------------------------------- | ---------------- |
+| base-1                 | base |      20 |     563.99 |     580.46 |     581.70 |     565.36 | 21% / 0 / 0 / 11                                  | 25% / 0 / 0 / 11 |
+| cand-1                 | cand |      20 |     221.37 |     240.17 |     241.26 |     218.90 | 26% / 0 / 0 / 11                                  | 22% / 2 / 2 / 11 |
+| cand-2                 | cand |      20 |     227.94 |     240.88 |     275.02 |     229.99 | 29% / 2 / 2 / 11                                  | 79% / 2 / 1 / 9  |
+| base-2                 | base |      20 |     570.92 |     664.64 |     811.11 |     597.10 | 59% / 2 / 1 / 9                                   | 27% / 2 / 0 / 9  |
+| base-3                 | base |      20 |     570.79 |     609.06 |     666.26 |     578.13 | 35% / 2 / 0 / 9                                   | 85% / 2 / 0 / 9  |
+| cand-3                 | cand |      20 |     219.78 |     228.24 |     248.99 |     217.98 | 34% / 2 / 0 / 9                                   | 28% / 2 / 0 / 9  |
+| cand-4                 | cand |      20 |     209.91 |     226.12 |     239.53 |     212.79 | 28% / 2 / 0 / 9                                   | 35% / 2 / 0 / 9  |
+| base-4                 | base |      20 |     571.38 |     597.27 |     611.91 |     572.60 | 40% / 2 / 0 / 9                                   | 76% / 2 / 0 / 9  |
+| **base pooled (N=80)** | base |      80 | **568.51** | **637.91** | **811.11** | **578.30** | median-of-runs p50=570.79, p95=597.27, max=611.91 |                  |
+| **cand pooled (N=80)** | cand |      80 | **220.75** | **240.75** | **275.02** | **219.91** | median-of-runs p50=219.78, p95=228.24, max=241.26 |                  |
+
+Delta (cand − base, pooled): p50 **−347.75 ms (−61.2%)**, p95 **−397.16 ms (−62.3%)**.
+
+### Case 5: `fork-turn-start-refused` (unchanged fork-guard control — two `findThread` reads, settled refusal)
+
+| Run                    | Side | Samples | p50 (ms) | p95 (ms) | max (ms) | mean (ms) | Load start (CPU% / cargo / rustc / node)    | Load end         |
+| ---------------------- | ---- | ------: | -------: | -------: | -------: | --------: | ------------------------------------------- | ---------------- |
+| base-1                 | base |      20 |     2.60 |     2.99 |     3.31 |      2.64 | 21% / 0 / 0 / 11                            | 25% / 0 / 0 / 11 |
+| cand-1                 | cand |      20 |     6.82 |     8.19 |     8.58 |      6.88 | 26% / 0 / 0 / 11                            | 22% / 2 / 2 / 11 |
+| cand-2                 | cand |      20 |     2.95 |     3.22 |     3.28 |      3.01 | 29% / 2 / 2 / 11                            | 79% / 2 / 1 / 9  |
+| base-2                 | base |      20 |     2.56 |     3.11 |     3.37 |      2.69 | 59% / 2 / 1 / 9                             | 27% / 2 / 0 / 9  |
+| base-3                 | base |      20 |     2.54 |     3.59 |     3.62 |      2.69 | 35% / 2 / 0 / 9                             | 85% / 2 / 0 / 9  |
+| cand-3                 | cand |      20 |     2.64 |     3.03 |     3.31 |      2.67 | 34% / 2 / 0 / 9                             | 28% / 2 / 0 / 9  |
+| cand-4                 | cand |      20 |     2.29 |     2.56 |     2.81 |      2.36 | 28% / 2 / 0 / 9                             | 35% / 2 / 0 / 9  |
+| base-4                 | base |      20 |     2.91 |     4.14 |     4.17 |      3.09 | 40% / 2 / 0 / 9                             | 76% / 2 / 0 / 9  |
+| **base pooled (N=80)** | base |      80 | **2.72** | **3.62** | **4.17** |  **2.78** | median-of-runs p50=2.56, p95=3.11, max=3.37 |                  |
+| **cand pooled (N=80)** | cand |      80 | **2.86** | **7.56** | **8.58** |  **3.73** | median-of-runs p50=2.64, p95=3.03, max=3.28 |                  |
+
+Delta (cand − base, pooled): p50 **+0.14 ms (+5.2%)**, p95 **+3.93 ms (+108.5%)** (median-of-runs p50 **+0.08 ms**, p95 **−0.08 ms**; fork guard is unchanged; `cand-1` coincided with sibling `cargo=2 rustc=2` startup).
+
+### Case 6: `fork-turn-start-unmanaged` (unchanged unmanaged native fork control)
+
+| Run                    | Side | Samples |   p50 (ms) |   p95 (ms) |   max (ms) |  mean (ms) | Load start (CPU% / cargo / rustc / node)          | Load end         |
+| ---------------------- | ---- | ------: | ---------: | ---------: | ---------: | ---------: | ------------------------------------------------- | ---------------- |
+| base-1                 | base |      20 |     190.65 |     202.93 |     221.31 |     193.06 | 21% / 0 / 0 / 11                                  | 25% / 0 / 0 / 11 |
+| cand-1                 | cand |      20 |     293.46 |     405.35 |     444.25 |     293.51 | 26% / 0 / 0 / 11                                  | 22% / 2 / 2 / 11 |
+| cand-2                 | cand |      20 |     209.90 |     256.32 |     267.67 |     217.48 | 29% / 2 / 2 / 11                                  | 79% / 2 / 1 / 9  |
+| base-2                 | base |      20 |     215.35 |     243.14 |     400.67 |     222.16 | 59% / 2 / 1 / 9                                   | 27% / 2 / 0 / 9  |
+| base-3                 | base |      20 |     192.48 |     212.76 |     304.06 |     198.58 | 35% / 2 / 0 / 9                                   | 85% / 2 / 0 / 9  |
+| cand-3                 | cand |      20 |     271.71 |     388.89 |     455.41 |     290.21 | 34% / 2 / 0 / 9                                   | 28% / 2 / 0 / 9  |
+| cand-4                 | cand |      20 |     198.09 |     238.16 |     240.79 |     204.63 | 28% / 2 / 0 / 9                                   | 35% / 2 / 0 / 9  |
+| base-4                 | base |      20 |     204.00 |     233.47 |     353.22 |     213.59 | 40% / 2 / 0 / 9                                   | 76% / 2 / 0 / 9  |
+| **base pooled (N=80)** | base |      80 | **197.18** | **233.47** | **400.67** | **206.85** | median-of-runs p50=192.48, p95=212.76, max=304.06 |                  |
+| **cand pooled (N=80)** | cand |      80 | **219.66** | **388.89** | **455.41** | **251.46** | median-of-runs p50=209.90, p95=256.32, max=267.67 |                  |
+
+Delta (cand − base, pooled): p50 **+22.49 ms (+11.4%)**, p95 **+155.42 ms (+66.6%)**. **Observed / Inferred:** Neither `neonEvidence.ts`, `neon.ts` `initial`, nor `checkLaunch` runs on unmanaged forks; the only changed function executed is `checkProfile` (via `Neon.isolatedProfile`), which measured `0.288 → 0.078 ms` in ablation. In `cand-1` (`cargo=0/0 → 2/2`) and `cand-3` (right after `base-3`'s 85% CPU burst), samples 1–11 spiked to 269–455 ms before settling back to 196–204 ms on samples 12–19; quiet `cand-4` (`198.09 ms`) beat `base-2` (`215.35 ms`) and `base-4` (`204.00 ms`).
+
+### Case 7: `bridge-first-open-immediate` (isolated NF bridge activation, pre-created log, 0 ms loopback HTTP metadata)
+
+| Run                    | Side | Samples | p50 (ms) | p95 (ms) |  max (ms) | mean (ms) | Load start (CPU% / cargo / rustc / node)    | Load end         |
+| ---------------------- | ---- | ------: | -------: | -------: | --------: | --------: | ------------------------------------------- | ---------------- |
+| base-1                 | base |      20 |     3.29 |     4.20 |      4.71 |      3.44 | 21% / 0 / 0 / 11                            | 25% / 0 / 0 / 11 |
+| cand-1                 | cand |      20 |     1.39 |     2.65 |      7.44 |      2.01 | 26% / 0 / 0 / 11                            | 22% / 2 / 2 / 11 |
+| cand-2                 | cand |      20 |     1.47 |     1.70 |      1.88 |      1.50 | 29% / 2 / 2 / 11                            | 79% / 2 / 1 / 9  |
+| base-2                 | base |      20 |     4.71 |     6.72 |      7.19 |      5.18 | 59% / 2 / 1 / 9                             | 27% / 2 / 0 / 9  |
+| base-3                 | base |      20 |     4.16 |     7.31 |     11.77 |      4.64 | 35% / 2 / 0 / 9                             | 85% / 2 / 0 / 9  |
+| cand-3                 | cand |      20 |     1.29 |     1.61 |      1.81 |      1.33 | 34% / 2 / 0 / 9                             | 28% / 2 / 0 / 9  |
+| cand-4                 | cand |      20 |     1.28 |     2.27 |      2.30 |      1.45 | 28% / 2 / 0 / 9                             | 35% / 2 / 0 / 9  |
+| base-4                 | base |      20 |     4.37 |     7.12 |      7.41 |      4.86 | 40% / 2 / 0 / 9                             | 76% / 2 / 0 / 9  |
+| **base pooled (N=80)** | base |      80 | **4.20** | **7.12** | **11.77** |  **4.53** | median-of-runs p50=4.16, p95=6.72, max=7.19 |                  |
+| **cand pooled (N=80)** | cand |      80 | **1.40** | **2.47** |  **7.44** |  **1.57** | median-of-runs p50=1.29, p95=1.70, max=1.88 |                  |
+
+Delta (cand − base, pooled): p50 **−2.80 ms (−66.7%)**, p95 **−4.66 ms (−65.4%)** — 3.0× faster across all 4 pairs.
+
+### Case 8: `bridge-first-open-60ms-metadata` (isolated NF bridge activation, 60 ms delayed loopback HTTP metadata per `B3b.md:900`)
+
+| Run                    | Side | Samples |   p50 (ms) |   p95 (ms) |   max (ms) |  mean (ms) | Load start (CPU% / cargo / rustc / node)          | Load end         |
+| ---------------------- | ---- | ------: | ---------: | ---------: | ---------: | ---------: | ------------------------------------------------- | ---------------- |
+| base-1                 | base |      20 |     108.57 |     109.57 |     110.07 |     108.10 | 21% / 0 / 0 / 11                                  | 25% / 0 / 0 / 11 |
+| cand-1                 | cand |      20 |      76.16 |      90.89 |      92.17 |      74.59 | 26% / 0 / 0 / 11                                  | 22% / 2 / 2 / 11 |
+| cand-2                 | cand |      20 |      77.96 |      92.85 |      93.38 |      81.78 | 29% / 2 / 2 / 11                                  | 79% / 2 / 1 / 9  |
+| base-2                 | base |      20 |     107.53 |     121.75 |     124.31 |     108.84 | 59% / 2 / 1 / 9                                   | 27% / 2 / 0 / 9  |
+| base-3                 | base |      20 |     108.16 |     122.00 |     122.55 |     109.39 | 35% / 2 / 0 / 9                                   | 85% / 2 / 0 / 9  |
+| cand-3                 | cand |      20 |      76.27 |      92.56 |      92.62 |      78.24 | 34% / 2 / 0 / 9                                   | 28% / 2 / 0 / 9  |
+| cand-4                 | cand |      20 |      75.84 |      90.94 |      91.20 |      74.35 | 28% / 2 / 0 / 9                                   | 35% / 2 / 0 / 9  |
+| base-4                 | base |      20 |     108.36 |     122.65 |     129.83 |     110.76 | 40% / 2 / 0 / 9                                   | 76% / 2 / 0 / 9  |
+| **base pooled (N=80)** | base |      80 | **108.04** | **122.00** | **129.83** | **109.27** | median-of-runs p50=108.16, p95=121.75, max=122.55 |                  |
+| **cand pooled (N=80)** | cand |      80 |  **76.59** |  **92.25** |  **93.38** |  **77.24** | median-of-runs p50=76.16, p95=90.94, max=92.17    |                  |
+
+Delta (cand − base, pooled): p50 **−31.46 ms (−29.1%)**, p95 **−29.75 ms (−24.4%)** — every candidate run beats every base run by >30 ms (`ab-v1` pooled: `108.84 → 63.43 ms`, **−45.41 ms / −41.7%**).
+
+## EO2 — Per-change breakdown, ablation, and unchanged items
+
+All paths below are relative to `packages/orchestration-bridge/src/`. Quiet-host (`cpu=7%`) interleaved micro-ablation persisted at `D:\orch-dev\b3b-logs\nf\opt\probe-ablation.json`.
+
+### Change 1: `neonEvidence.ts:182, :192-198` — stepped backoff in `verify()`
+
+- **What it does:** Replaces the fixed `100 ms` poll delay (`setTimeout(100, ...)`) in `verify()` with a capped stepped schedule `const pollDelays = [10, 10, 15, 15, 15, 25, 40, 60, 100] as const`.
+- **Why behaviour is unchanged:** Keeps the exact `AbortSignal.any([cancel, AbortSignal.timeout(5000)])` 5 s ceiling, full-segment `evidence()` re-read on every poll (K2), `metadata()` check, decision strictly before the first prompt, and all refusal texts (`agent not applied`, `no evidence`, `evidence unreadable`, `declared tools differ: ...`). On a full 5 s timeout, runs ~56 polls instead of ~50 (~6 extra polls over 5 s). Covered by `neonOpt.test.ts:350-397` (retries + K2 delayed resume fallback) and TF7 (`Neon.test.ts`).
+- **Rows moved:**
+  - `first-role-open-retry` (N=80): pooled p50 `560.73 → 214.62 ms` (**−346.11 ms, −61.7%**); median-of-runs p50 `556.66 → 210.45 ms` (**−346.21 ms, −62.2%**), p95 `584.55 → 228.86 ms` (**−355.69 ms, −60.8%**).
+  - `restart-plus-resume-retry` (N=80): pooled p50 `568.51 → 220.75 ms` (**−347.75 ms, −61.2%**); pooled p95 `637.91 → 240.75 ms` (**−397.16 ms, −62.3%**).
+  - `bridge-first-open-60ms-metadata` (N=80): pooled p50 `108.04 → 76.59 ms` (**−31.46 ms, −29.1%**); pooled p95 `122.00 → 92.25 ms` (**−29.75 ms, −24.4%**).
+  - Interleaved micro-ablation (`probe-ablation.json`, N=20): `verify(0ms)` `0.490 → 0.415 ms` (no regression); `verify(15ms)` `107.503 → 15.863 ms` (**−91.64 ms, −85.2%**); `verify(60ms)` `108.306 → 62.761 ms` (**−45.55 ms, −42.1%**).
+- **Weight by frequency:** Warm path (1× per first role open, 2× per restart+resume). Saves **0 ms** when metadata is ready at `t=0`, **31.5–45.5 ms** per delayed `verify` at ~60 ms readiness (up to **~63–91 ms** on restart+resume, or **~25–36%** of a ~125 ms fixture activation; **~61%** under 4 transient retries). Against multi-second model turns it removes 31–92 ms of pure idle sleep before the first prompt.
+
+### Change 2: `neon.ts:166-175, :363-370` — single-use within-activation reuse of pre-spawn `checkLaunch`
+
+- **What it does:** Keeps `{ roots: new Set(roots), append }` from `neon.spawn`'s pre-spawn `checkLaunch` on the activation binding (`current.initial`). On the first `guardClient.open` call of that activation, consumes and clears `current.initial = undefined` **before** calling `send`, reusing `prechecked.append` only when every root in `request.additionalDirectories ?? []` was already checked in `prechecked.roots`.
+- **Why behaviour is unchanged:** Strictly within one activation; never cached across activations. Pre-spawn `checkLaunch` still executes before spawn and refuses identically on any violation. Clearing `current.initial` before `send` guarantees that every subsequent open on the same runtime (second open on `restart + resume`, `forceNewNativeThread`, or ACP `-32000` auth-retry) re-runs `checkLaunch` fresh and observes any newly planted forbidden file or edited `prefix.md`. Any unseen extra root in `additionalDirectories` bypasses reuse and runs `checkLaunch` fresh. Covered by `neonOpt.test.ts:148-292` and TF8 (`Neon.test.ts`).
+- **Rows moved:** Eliminates 1 full `checkLaunch` (`writeAgent`, `inspectRoot`×2, `profileFindings`, 2 `stat`s, 120 KiB `prefix.md` read & UTF-8 decode) on every first role open (`2× → 1×`) and restart+resume (`3× → 2×`).
+  - Standalone saving (`probe-ablation.json`, N=40): **0.86 ms** at base speed (**0.35 ms** after Change 3's parallelization).
+  - Combined with Change 3: `bridge-first-open-immediate` p50 `4.20 → 1.40 ms` (**−2.80 ms, −66.7%**), p95 `7.12 → 2.47 ms` (**−4.66 ms, −65.4%**); `first-role-open` p50 `127.64 → 124.26 ms` (**−3.38 ms, −2.6%**; median-of-runs `123.13 → 119.39 ms`, **−3.74 ms, −3.0%**); `restart-plus-resume` p50 `135.93 → 125.10 ms` (**−10.83 ms, −8.0%**; median-of-runs `133.23 → 124.10 ms`, **−9.13 ms, −6.9%**).
+- **Weight by frequency:** Warm path (1× per activation). Saves **~0.35–0.86 ms** on quiet host (**~0.5–1.3 ms** under load, **~0.3–1.0%** of a ~125 ms fixture activation, **~20–30%** of base's NF bridge overhead) and eliminates the discarded 120 KiB `prefix.md` read.
+
+### Change 3: `neonFiles.ts:65, :90-93, :130-176, :205-224, :243-288, :311-352` — parallel FS checks, fast-path `mcp_config.json` read, lazy UUID, shared `TextDecoder`
+
+- **What it does:** Runs independent `fs/promises` calls concurrently with `Promise.all` inside `profileFindings`, `inspectRules`, `inspectRoot`, and `checkLaunch`; fast-paths `checkMcpConfig` with `readFile(file)` before falling back to `mkdir`/`lstat`/`writeFile(temp)`/`link`/`unlink` on `ENOENT`; defers `NodeCrypto.randomUUID()` in `writeAgent` until a write is actually needed; reuses a module-level `TextDecoder("utf-8", { fatal: true, ignoreBOM: true })`.
+- **Why behaviour is unchanged:** `checkLaunch` still awaits `writeAgent` before launching parallel checks (preserving `agent file not written` precedence and avoiding `mcp_config.json` creation if `writeAgent` fails). `prefix()` errors are caught into a tagged result and rethrown before sorted findings aggregation (preserving `prefix unreadable` > `refused: ...` precedence). All findings are still sorted byte-lexicographically (`Buffer.compare`) before formatting, so async completion order cannot change refusal strings. `checkMcpConfig` preserves exact `ENOENT`, broken-symlink (`readFile` `ENOENT` → `lstat` truthy → skips creation → second `readFile` throws `unreadable`), directory (`EISDIR` → `unreadable`), and concurrent-creator (`link` `EEXIST`) semantics. Covered by `neonOpt.test.ts:294-348` and TF1–TF8.
+- **Rows moved:**
+  - Interleaved micro-ablation (`probe-ablation.json`, N=40): `checkProfile` p50 `0.288 → 0.078 ms` (**−0.210 ms, −72.9%**, 3.7× faster; p95 `0.508 → 0.124 ms`); `checkLaunch` (120 KiB `prefix.md`, 1 extra root) p50 `0.857 → 0.353 ms` (**−0.504 ms, −58.8%**, 2.4× faster; p95 `1.284 → 0.696 ms`).
+  - Combined with Change 2 on `bridge-first-open-immediate` (`ab-v2`, N=80): p50 `4.20 → 1.40 ms` (**−2.80 ms, −66.7%**), p95 `7.12 → 2.47 ms` (**−4.66 ms, −65.4%**).
+- **Weight by frequency:** Warm path (`checkLaunch` runs 1× per first open, 2× per restart+resume; `checkProfile` also runs in `prepareAntigravityProfile` and text-generation helpers). Saves **~0.7–1.1 ms** on first open and **~1.2–1.9 ms** on restart+resume (**~0.6–1.4%** of a ~125–136 ms fixture activation; together with Change 2, **−2.80 ms / −66.7%** of NF's own immediate-open overhead).
+
+### Items investigated and intentionally left unchanged
+
+1. **Fork guard (`neon.ts:256-326`, two `findThread` reads per fork-consuming run):** Measured directly on `ProjectionStore.layer` + `Sqlite.layerMemory` (`D:\orch-dev\b3b-logs\nf\opt\probe-findthread.json`, N=50): 1 `findThread` = **0.010 ms** (p95 `0.014 ms`), 2 `findThread`s = **0.021 ms** (p95 `0.037 ms`), which is **0.8%** of `fork-turn-start-refused` (`2.72 ms`) and **0.011%** of `fork-turn-start-unmanaged` (`197.18 ms`), on a **cold** path. Does not measurably matter; left unchanged.
+2. **Extra `profileFindings` in `prepareAntigravityProfile` (`AntigravityDriver.ts:653` / `antigravityAuthSupport.ts:575`):** After Change 3, `checkProfile` takes **0.078 ms** (**0.06%** of a ~125 ms activation). Bypassing it when `neon.spawn` already ran `checkLaunch` would require new upstream seam markers in `AntigravityDriver.ts` for an unmeasurable `0.08 ms` gain; left unchanged.
+3. **Remaining 2nd `checkLaunch` on `restart + resume` (`AcpSessionRuntime.ts:2793-2810`):** Existing tests (`Neon.test.ts:1098-1102, :1174-1176, :1415-1419`) assert the hidden `session/new` followed by `session/resume`, and `verify` must never be skipped. Eliminating the `session/resume` `checkLaunch` after Change 3 would save only **0.35 ms** (**0.26%** of `135.93 ms`, well inside run-to-run noise) while weakening per-open freshness and adding upstream seams; left unchanged.
+
+## EO3 — TF, bridge suite, and server import-closure comparison
+
+- **TF suite (`D:\orch-dev\b3b-logs\nf\opt\eo4\tf.json`, `tf.log`):** `vp test run apps/server/src/provider/Drivers/Neon.test.ts apps/server/src/provider/AntigravityInstallation.test.ts packages/orchestration-bridge/src/neonPolicy.test.ts --no-cache --fileParallelism --maxWorkers=3 -t TF --reporter=default --reporter=json` — **101 passed** (`99` in `Neon.test.ts`, `1` in `AntigravityInstallation.test.ts`, `1` in `neonPolicy.test.ts`), `0` failed, `23` nonmatching skipped, exit `0`. Overlapping title counts TF1–TF8: `7, 2, 9, 4, 2, 6, 37, 47`. Zero occurrences of `NF_PRIVATE_RESPONSE_MARKER` in `tf.log`.
+- **Bridge suite (`D:\orch-dev\b3b-logs\nf\opt\eo4\bridge-{head,base}.json`):**
+  - Head (worktree): **7/7 files, 21/21 tests passed**, `0` failed, exit `0` (includes 3 new tests in `packages/orchestration-bridge/src/neonOpt.test.ts`).
+  - Base (`D:\orch-dev\tmp\nfopt\base`): **6/6 files, 18/18 tests passed**, `0` failed, exit `0`.
+- **Server import closure (same drive `D:`):**
+  - **Selection:** `node C:\kernritsu\cca-scratch\o-b3b-nf-opt\import-closure.mjs <tree> packages/orchestration-bridge/src/neon.ts packages/orchestration-bridge/src/neonFiles.ts packages/orchestration-bridge/src/neonEvidence.ts` (TypeScript 6.0.3 AST scan including workspace exports, Vite configs, and server setup files): **199** shared test files at base (`558` total server tests, `1,910` files visited; exact 199/199 match to fix4's closure) and **200** at head (`+1`: `apps/server/src/provider/Drivers/NeonPerf.test.ts`).
+  - **Execution:** `vp test run --no-cache --fileParallelism --maxWorkers=6 --reporter=json --outputFile=D:\orch-dev\b3b-logs\nf\opt\eo3\<side>-set-NN.json <files>`, sorted strictly descending by base file size into 4 batches (`60, 60, 60, 19`), run sequentially (`base` then `head`) per batch on `D:\orch-dev\tmp\nfopt\{base,cand}`, plus head-only `set-99` (`NeonPerf.test.ts`).
+  - **Observed — EO3 comparison (`D:\orch-dev\b3b-logs\nf\opt\eo3-diff-full.json`):** Every file accounted for once on each side (`199` base / `200` head). Shared cases: **3,818** passed at both, **90** failed at both, **62** skipped at both, **1** failed at base and passed at head (`AcpRegistryReplayFixtures.integration.test.ts` `acp_elicitation`, RB11 exception), **1** passed at base and failed at head (`MilestoneEvents.test.ts:459`, below). Head-only `NeonPerf.test.ts` passed **7/7** (exit `0`). Wholly skipped files at both revisions: `AntigravityDriver.test.ts`, `AntigravityRuntimeHealth.test.ts`, `providerProcesses.test.ts`. `Neon.test.ts` passed 99/99 at both; `ThreadHandoff.test.ts` passed 16/16 at both; `PeerClientPairing.test.ts` passed 4/4 at both; `WorkflowRuntime.test.ts` matched 10/11 at both (only baseline `:508`); `GitVcsDriverCore.test.ts` and `CodexChatGptAuth.test.ts` were outside the closure.
+
+| Set            |         Files | Base pass / fail / skip | Head pass / fail / skip | Base / head exit |
+| -------------- | ------------: | ----------------------- | ----------------------- | ---------------- |
+| 00             |            60 | 2,750 / 73 / 39         | 2,750 / 73 / 39         | 1 / 1            |
+| 01             |            60 | 666 / 14 / 13           | 665 / 15 / 13           | 1 / 1            |
+| 02             |            60 | 308 / 3 / 10            | 309 / 2 / 10            | 1 / 1            |
+| 03             |            19 | 95 / 1 / 0              | 95 / 1 / 0              | 1 / 1            |
+| 99 (head-only) |             1 | —                       | 7 / 0 / 0               | — / 0            |
+| **Total**      | **199 / 200** | **3,819 / 91 / 62**     | **3,826 / 91 / 62**     |                  |
+
+- **Observed — single unexcepted batch timeout (`apps/server/src/milestones/MilestoneEvents.test.ts:459`):** `"verifies a webhook endpoint and refuses one that does not echo the challenge"` — 7/7 at base (`24 ms`) vs 6/7 at head (`TestTimeoutError: Test timed out in 120000ms.`, `120,007 ms`). Isolated reruns on `D:` (`vp test run apps/server/src/milestones/MilestoneEvents.test.ts --no-cache --maxWorkers=1`, `D:\orch-dev\b3b-logs\nf\opt\eo3-iso\`): exact case `-t` passed **1/1** at both base (`2.8 s`) and head (`2.8 s`), 6 nonmatching each; whole file alone passed **7/7** at both base (`2.8 s`) and head (`2.8 s`), all 4 exit `0`. `git diff --exit-code 85d1c9f4e3...HEAD -- apps/server/src/milestones apps/server/src/mcp` empty, exit `0`. Neither `neon.ts`, `neonFiles.ts`, nor `neonEvidence.ts` executes during milestone webhook tests (`MilestoneEvents.test.ts` uses `NodeHttpServer.layerTest` on a dynamically assigned loopback port). The batched timeout's cause is unestablished; these isolates do not replace the primary batch result or extend the accepted exceptions, so EO3 is not claimed fully clean without OPO disposition (see `QUESTIONS`).
+
+<details>
+<summary>EO3: 199 shared files at both revisions + 1 head-only file (`NeonPerf.test.ts`), relative to apps/server/</summary>
+
+```text
+integration/transferBudgetV2.integration.test.ts
+integration/wireTransferBenchmark.integration.test.ts
+src/assets/AssetAccess.test.ts
+src/auth/McpOAuth.test.ts
+src/auth/replayMarkers.test.ts
+src/checkpointing/CheckpointDiffQuery.test.ts
+src/cli/app.test.ts
+src/cli/connect.test.ts
+src/cli/deferredImports.test.ts
+src/cli/environment.test.ts
+src/cli/pair.test.ts
+src/cli/project.test.ts
+src/cli/theme.test.ts
+src/cloud/CloudLink.lifecycle.test.ts
+src/cloud/CloudLink.test.ts
+src/cloud/http.test.ts
+src/feedback/FeedbackReport.test.ts
+src/feedback/FeedbackService.test.ts
+src/git/GitManager.test.ts
+src/git/GitWorkflowService.test.ts
+src/git/linkCreatedPullRequest.test.ts
+src/git/sharedCheckoutGuard.test.ts
+src/guest/GuestShareService.test.ts
+src/guest/http.test.ts
+src/http.test.ts
+src/httpCompression.test.ts
+src/mcp/McpDeviceToolkit.test.ts
+src/mcp/McpHttpServer.test.ts
+src/mcp/McpToolAccess.race.test.ts
+src/mcp/McpToolAccess.test.ts
+src/mcp/OrchestrationBridge.test.ts
+src/mcp/OrchestratorMcpService.activity.test.ts
+src/mcp/OrchestratorMcpService.schedules.test.ts
+src/mcp/OrchestratorMcpService.test.ts
+src/mcp/OrchestratorMcpToolkit.integration.test.ts
+src/mcp/TaskCancelNativeSubagent.integration.test.ts
+src/mcp/TaskCancelUsageLimit.integration.test.ts
+src/mcp/WorktreeMcpService.test.ts
+src/mcp/advertisedJsonSchema.test.ts
+src/mcp/linkOrigin.test.ts
+src/mcp/threadAccess.test.ts
+src/mcp/toolkits/core.test.ts
+src/mcp/toolkits/device/handlers.test.ts
+src/mcp/toolkits/environment/handlers.test.ts
+src/mcp/toolkits/issues/handlers.test.ts
+src/mcp/toolkits/orchestrator/tools.test.ts
+src/mcp/toolkits/preview/handlers.test.ts
+src/mcp/toolkits/preview/tools.test.ts
+src/mcp/toolkits/previewControls/handlers.test.ts
+src/mcp/toolkits/project/handlers.test.ts
+src/mcp/toolkits/pullRequests/handlers.test.ts
+src/mcp/toolkits/thread/handlers.test.ts
+src/mcp/toolkits/workflow/handlers.test.ts
+src/mcp/toolkits/worktree/handlers.test.ts
+src/mcpApps/McpAppRequests.test.ts
+src/mcpApps/McpSignIn.test.ts
+src/milestones/MilestoneEvents.test.ts
+src/milestones/OrchestrationMilestones.test.ts
+src/observability/DefectReporter.test.ts
+src/orchestration-v2/Adapters/AcpAdapterV2.test.ts
+src/orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts
+src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts
+src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts
+src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts
+src/orchestration-v2/Adapters/CodexAdapterV2.test.ts
+src/orchestration-v2/Adapters/FxAdapterV2.test.ts
+src/orchestration-v2/Adapters/KiroAdapterV2.test.ts
+src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts
+src/orchestration-v2/BackgroundWorkStop.integration.test.ts
+src/orchestration-v2/CheckpointCaptureService.test.ts
+src/orchestration-v2/CheckpointRestoreSafety.test.ts
+src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts
+src/orchestration-v2/CheckpointRollbackService.test.ts
+src/orchestration-v2/CheckpointScopeOwnership.test.ts
+src/orchestration-v2/ClaudeAutomaticDelivery.integration.test.ts
+src/orchestration-v2/CommandPolicy.test.ts
+src/orchestration-v2/DelegatedChildTerminalRetry.test.ts
+src/orchestration-v2/DelegatedCompletionDelivery.test.ts
+src/orchestration-v2/DispatchModeLimit.test.ts
+src/orchestration-v2/EffectWorker.test.ts
+src/orchestration-v2/FoundationPersistence.test.ts
+src/orchestration-v2/GuestShare.test.ts
+src/orchestration-v2/IdleCompaction.test.ts
+src/orchestration-v2/NativeChildWorkQuery.test.ts
+src/orchestration-v2/OpenCode2OrchestratorV2.integration.test.ts
+src/orchestration-v2/Orchestrator.control-reads.test.ts
+src/orchestration-v2/Orchestrator.pull-request-fold.test.ts
+src/orchestration-v2/Orchestrator.receipt-race.test.ts
+src/orchestration-v2/ProjectSettingsUpgrade.integration.test.ts
+src/orchestration-v2/ProjectionRecovery.test.ts
+src/orchestration-v2/ProjectionSettlement.test.ts
+src/orchestration-v2/ProviderContinuationService.test.ts
+src/orchestration-v2/ProviderEventIngestor.test.ts
+src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts
+src/orchestration-v2/ProviderTurnStartService.test.ts
+src/orchestration-v2/PullRequestSyncReactor.test.ts
+src/orchestration-v2/RemoteDelegatedTask.test.ts
+src/orchestration-v2/RestartContinuation.test.ts
+src/orchestration-v2/RunExecutionService.test.ts
+src/orchestration-v2/RunFinalizationQueue.test.ts
+src/orchestration-v2/RunFinalizationService.test.ts
+src/orchestration-v2/SecretRequestRecord.test.ts
+src/orchestration-v2/SelectionRestart.integration.test.ts
+src/orchestration-v2/SteeringCompletion.integration.test.ts
+src/orchestration-v2/ThreadFork.execution.test.ts
+src/orchestration-v2/ThreadImportService.test.ts
+src/orchestration-v2/ThreadLaunchService.test.ts
+src/orchestration-v2/ThreadManagementService.test.ts
+src/orchestration-v2/ThreadMessageIntake.test.ts
+src/orchestration-v2/ThreadPullRequestService.test.ts
+src/orchestration-v2/ThreadSettlementService.test.ts
+src/orchestration-v2/ThreadStop.test.ts
+src/orchestration-v2/ThreadTitleRegenerationService.test.ts
+src/orchestration-v2/UsageLimitRecoveryWorker.test.ts
+src/orchestration-v2/WorktreeBranchSync.test.ts
+src/orchestration-v2/boundedSnapshotTransport.test.ts
+src/orchestration-v2/http.test.ts
+src/orchestration-v2/legacy/LegacyV1Cutover.integration.test.ts
+src/orchestration-v2/runtimeLayer.test.ts
+src/orchestration-v2/testkit/AcpRegistryReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/CodexReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/CursorReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/FxReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/KiroReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/MuseReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/OpenCodeReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts
+src/orchestration-v2/testkit/OrchestratorReplayRestartBackgroundNote.integration.test.ts
+src/orchestration-v2/testkit/PiReplayFixtures.integration.test.ts
+src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts
+src/orchestration-v2/testkit/ThreadFork.integration.test.ts
+src/orchestration-v2/testkit/ThreadMergeBack.integration.test.ts
+src/peer/PeerClientPairing.test.ts
+src/peer/PeerForwarding.test.ts
+src/peer/PeerLinkRequests.test.ts
+src/peer/PeerLinks.test.ts
+src/peer/PeerMcpClient.test.ts
+src/peer/PeerThreadRelay.test.ts
+src/peer/RemoteDelegation.test.ts
+src/peer/handoff/HandoffImport.test.ts
+src/peer/handoff/ThreadHandoff.test.ts
+src/policy/ManagedPolicy.test.ts
+src/preview/ServerBrowserStream.test.ts
+src/process/agentScope.test.ts
+src/process/providerProcesses.test.ts
+src/project/AgentSessionImporter.test.ts
+src/project/ManagedProjectFolders.test.ts
+src/project/ProjectService.test.ts
+src/project/ProjectSetupScriptRunner.test.ts
+src/provider/AcpRegistryProbe.test.ts
+src/provider/AgentContextBudget.test.ts
+src/provider/AntigravityAuth.test.ts
+src/provider/AntigravityInstallation.test.ts
+src/provider/AntigravityProvider.test.ts
+src/provider/Drivers/AntigravityDriver.test.ts
+src/provider/Drivers/AntigravityRuntimeHealth.test.ts
+src/provider/Drivers/Neon.test.ts
+src/provider/Drivers/NeonPerf.test.ts (head-only)
+src/provider/KiroProvider.test.ts
+src/provider/ProviderAuthService.test.ts
+src/provider/ProviderInstanceRegistry.test.ts
+src/provider/ProviderInstanceRegistryHydration.test.ts
+src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts
+src/provider/ProviderRegistry.test.ts
+src/provider/acp/AcpJsonRpcConnection.test.ts
+src/provider/acp/AcpSessionRuntime.processTree.test.ts
+src/provider/acp/AntigravityAcpSupport.test.ts
+src/provider/acp/AntigravityChildWork.test.ts
+src/provider/acp/AntigravityProtocol.test.ts
+src/provider/acp/AntigravitySessionFiles.test.ts
+src/provider/antigravityAuthSupport.test.ts
+src/provider/antigravityUsageLimits.test.ts
+src/provider/providerInstallation.test.ts
+src/provider/userInputAttachments.test.ts
+src/pullRequest/PullRequestWatchService.test.ts
+src/relay/AgentAwarenessRelay.test.ts
+src/scheduledTasks/ScheduledTaskService.interval.test.ts
+src/scheduledTasks/ScheduledTaskService.schedule.test.ts
+src/scheduledTasks/ScheduledTaskService.test.ts
+src/scheduledTasks/ScheduledTaskService.webhook.test.ts
+src/scheduledTasks/webhookRoute.test.ts
+src/secrets/SecretRequests.test.ts
+src/serverLogger.test.ts
+src/serverRuntimeStartup.autoPull.test.ts
+src/serverRuntimeStartup.test.ts
+src/storageCleanup.test.ts
+src/terminal/Manager.clear.test.ts
+src/terminal/Manager.metadata.test.ts
+src/terminal/Manager.startup.test.ts
+src/terminal/Manager.test.ts
+src/textGeneration/AntigravityTextGeneration.test.ts
+src/textGeneration/ClaudeTextGeneration.test.ts
+src/textGeneration/OpenCode2TextGeneration.test.ts
+src/usage/UsageService.test.ts
+src/vcs/VcsStatusBroadcaster.test.ts
+src/workflows/WorkflowAgentLinks.test.ts
+src/workflows/WorkflowRuntime.test.ts
+src/workspace/TaskFolders.test.ts
+src/ws.test.ts
+```
+
+</details>
+
+## EO4 — Typecheck, lint, fmt, Knip, i18n
+
+All 9 checks run uncached (`--no-cache`, `VP_REMOTE_CACHE=off`) in scrubbed synthetic env (`D:\orch-dev\b3b-logs\nf\opt\eo4\`):
+
+| Check                                       | Command                                                              | Result                                                   | Exit |
+| ------------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------- | ---: |
+| Typecheck (`@t3tools/orchestration-bridge`) | `vp run --no-cache --filter @t3tools/orchestration-bridge typecheck` | clean (2.0 s)                                            |    0 |
+| Typecheck (`t3`)                            | `vp run --no-cache --filter t3 typecheck`                            | clean, 0 diagnostics on `NeonPerf.test.ts` (8.4 s)       |    0 |
+| Typecheck (`@t3tools/web`)                  | `vp run --no-cache --filter @t3tools/web typecheck`                  | clean (4.7 s)                                            |    0 |
+| Typecheck (`@t3tools/provider-acp`)         | `vp run --no-cache --filter @t3tools/provider-acp typecheck`         | clean (1.0 s)                                            |    0 |
+| Typecheck (`@t3tools/provider-core`)        | `vp run --no-cache --filter @t3tools/provider-core typecheck`        | clean (0.9 s)                                            |    0 |
+| Lint                                        | `vp run --no-cache lint`                                             | 8,751 files, 66 pre-existing warnings, 0 errors (11.9 s) |    0 |
+| Format                                      | `vp run --no-cache fmt:check`                                        | 9,179 files formatted (1.1 s)                            |    0 |
+| Knip                                        | `vp run --no-cache knip:check`                                       | clean (36.4 s)                                           |    0 |
+| i18n                                        | `vp run --no-cache i18n:check`                                       | catalogs match web, mobile, desktop (26.5 s)             |    0 |
+
+## EO5–EO6 — Protected paths, tests, seams, cleanliness
+
+- **EO5 — Protected paths:** `git diff --exit-code 85d1c9f4e3...HEAD -- packages/contracts pnpm-lock.yaml` empty, exit `0`.
+- **EO5 — Existing tests untouched; new test files:** Zero existing test files modified (`Neon.test.ts`, `neonPolicy.test.ts`, `neon-fixture.mjs`, and all upstream tests unchanged). Two new test files added:
+  - `apps/server/src/provider/Drivers/NeonPerf.test.ts` (wall-time benchmark harness)
+  - `packages/orchestration-bridge/src/neonOpt.test.ts` (3 targeted unit/integration tests for single-use reuse/invalidation, parallel `checkLaunch` error precedence & concurrent `mcp_config.json` creation, and stepped `verify` backoff + K2 delayed resume fallback)
+- **EO5 — Seam markers:** `node C:\kernritsu\cca-scratch\o-b3b-nf-opt\check-seams.mjs` compared `git grep -n -F '// orchestration-bridge seam' -- apps/ packages/` (excluding `packages/orchestration-bridge/`) against `packages/orchestration-bridge/SEAMS.md`: **91 actual, 91 listed, 0 missing, 0 extra**, exit `0`. Zero upstream production files changed.
+- **EO5 — Whitespace/conflict check:** `git diff --check 85d1c9f4e3...HEAD` clean, exit `0`.
+- **EO6 — Clean worktree:** `git status --porcelain --untracked-files=all` empty (`0` lines, exit `0`) after the record-only commit.
+
+## Observations & Execution boundary
+
+- **Observed (Windows timer granularity):** On this host, Node `setTimeout` for `1/5/10/15 ms` resolves to ~`15.5 ms` (one 15.625 ms Windows timer tick), `20 ms` to ~`31 ms` (two ticks), and `100 ms` to ~`108.9 ms` (seven ticks). **Inferred:** That quantization explains both why base `verify()` slept `~108 ms` on a 60 ms delay (`~435 ms` across 4 retries) and why `[10, 10, 15, 15, 15, 25, 40, 60, 100]` lands in the `62–78 ms` band on a 60 ms delay (with occasional `~91 ms` when a `15 ms` sleep straddles two ticks) and cuts 4-retry latency by `~346–348 ms`.
+- **Observed (upstream activation floor):** Fixture-backed `first-role-open` spends ~120 ms in child-process spawns (`prepareAntigravityProfile`'s `node -e browserHelperSource` at `antigravityAuthSupport.ts:510-547` plus `agy.cmd → node neon-fixture.mjs`), while NF's own immediate-open work dropped from `4.20 ms` (~3.3%) to `1.40 ms` (~1.1%).
+- **Observed (environment isolation):** Running `Neon.test.ts` inside an agent shell that inherits `T3_ACP_MCP_ENDPOINT` fails 13 TF8 tests asserting clean child env; all verification, benchmark, and EO3 runs scrubbed `^(T3_|T3CODE_|ORCHESTRATION_|ANTIGRAVITY_|GEMINI_)` and passed 101/101 TF tests.
+- **Observed (execution boundary):** Worktree `C:\Users\dfdar\.t3\worktrees\orchestration_t3code\o-b3b-nf-opt-fb25f6c2651ae069`. Same-drive trees on `D:`: `D:\orch-dev\tmp\nfopt\base` (pure `git archive 85d1c9f4e3` minus the 26 repo symlinks; verified blob-for-blob against `85d1c9f4e3`) and `D:\orch-dev\tmp\nfopt\cand` (same archive plus the 5 implementation/new-test files, SHA-256 verified). Offline `pnpm install --offline --frozen-lockfile --store-dir D:\orch-dev\pnpm-store --config.minimumReleaseAge=0` exited `0` in all three trees using `D:\orch-dev\tools\node-v26.14.0-win-x64\node.exe` and `D:\orch-dev\tools\pnpm-12.26.0`. Logs in `D:\orch-dev\b3b-logs\nf\opt\`, scratch scripts in `C:\kernritsu\cca-scratch\o-b3b-nf-opt\`. No fork instance started, no `agy` or real provider launched, no protected directories read, no manual process stops.
+- **Observed (direct run PIDs, all exited):**
+  - `ab-v2` (4 ABBA pairs): `76000 77624 16268 51780 77668 82388 69228 60244` (all exit `0`)
+  - `ab-v1` (3 ABAB pairs): `73976 15508 73244 70576 60524 74216` (all exit `0`)
+  - `eo4` (12 checks): `83844 59788 77172 57316 82064 80696 75080 82952 42344 63228 55336 46540` (all exit `0`)
+  - `eo3` (4 base batches + 4 head batches + `set-99`): `66572 71040 71124 87616 81904 42820 77716 79448 32640`
+  - `eo3-iso` (`MilestoneEvents.test.ts` isolates): `40912 77496 69088 74520` (all exit `0`)
+
+## QUESTIONS
+
+- **EO3 disposition (`apps/server/src/milestones/MilestoneEvents.test.ts:459`):** Does the OPO accept the single head-only batch timeout (`"verifies a webhook endpoint and refuses one that does not echo the challenge"`, `24 ms` at base vs `120,007 ms` `TestTimeoutError` at head) as an exception unrelated to NF-opt, or request a separate investigation? It is not named in RB11, RB15, RB18 E3, or RB19. Both the isolated case (1/1, `2.8 s`) and the whole file (7/7, `2.8 s`) passed at base and head on `D:`, zero diff touches `apps/server/src/milestones` or `apps/server/src/mcp`, and none of the changed Neon modules run during milestone webhook tests. Upstream code and tests were left unchanged, and EO3 is not claimed fully clean without this disposition.
+
+NF-OPT-DONE 39046346302fd4e54d93da6ed5a91139c039fc12
