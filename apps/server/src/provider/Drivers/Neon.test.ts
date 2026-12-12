@@ -1182,29 +1182,25 @@ it.live.each(["resume", "load", "rollback", "new", "restart-version", "restart-r
 it.live("TF8: only the role overrides an inherited host thread id without MCP", () =>
   Effect.gen(function* () {
     vi.stubEnv("T3CODE_THREAD_ID", "mcp:conflict");
-    try {
-      yield* scenario(
-        Effect.fnUntraced(function* (h) {
-          const role = yield* h.create();
-          const opened = yield* role.open();
-          expect(h.spawns()[0]?.names).not.toContain("T3_ACP_MCP_ENDPOINT");
-          h.mode("interrupt");
-          yield* opened.turn(opened.providerThread, true);
-          h.mode("normal");
-          yield* opened.turn();
-          expect(h.spawns()[1]?.names).toContain("T3_ACP_MCP_ENDPOINT");
-          yield* (yield* h.create(null)).open();
-          expect(h.spawns().map((event) => event.thread)).toEqual([
-            role.threadId,
-            role.threadId,
-            "mcp:conflict",
-          ]);
-        }),
-      );
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  }),
+    yield* scenario(
+      Effect.fnUntraced(function* (h) {
+        const role = yield* h.create();
+        const opened = yield* role.open();
+        expect(h.spawns()[0]?.names).not.toContain("T3_ACP_MCP_ENDPOINT");
+        h.mode("interrupt");
+        yield* opened.turn(opened.providerThread, true);
+        h.mode("normal");
+        yield* opened.turn();
+        expect(h.spawns()[1]?.names).toContain("T3_ACP_MCP_ENDPOINT");
+        yield* (yield* h.create(null)).open();
+        expect(h.spawns().map((event) => event.thread)).toEqual([
+          role.threadId,
+          role.threadId,
+          "mcp:conflict",
+        ]);
+      }),
+    );
+  }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs()))),
 );
 
 it.live("TF8: a conflicting thread environment refuses a role restart", () =>
@@ -1238,6 +1234,30 @@ it.live("TF8: a conflicting hook thread id refuses only a role spawn", () =>
       expect(h.spawns().map((event) => event.thread)).toEqual(["mcp:conflict"]);
     }),
     "conflict",
+  ),
+);
+
+it.live("TF8: the adapter can fork a deleted unmanaged source without a checked pair", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const source = yield* h.create(null);
+      const { providerThread } = yield* source.open();
+      yield* source.remove;
+      const target = yield* h.create(null);
+      const forked = yield* h.instance.orchestrationAdapter
+        .openSession({ ...target.input, providerSessionId: ProviderSessionId.make("nf-fork") })
+        .pipe(
+          Effect.flatMap((session) =>
+            session.forkThread({
+              sourceProviderThread: providerThread,
+              targetThreadId: target.threadId,
+            }),
+          ),
+          Effect.scoped,
+        );
+      expect(forked.appThreadId).toBe(target.threadId);
+      expect(h.opens().at(-1)?.method).toBe("session/fork");
+    }),
   ),
 );
 

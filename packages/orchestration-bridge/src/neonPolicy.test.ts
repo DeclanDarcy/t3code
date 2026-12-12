@@ -37,11 +37,12 @@ const changes = [
   [/D:.*lane-state/, "D:\\\\"],
   ...[
     "D:\\.",
+    "D:\\.\\.\\",
     "D:\\..",
     "D:\\x\\..",
     "D:\\x\\.\\..",
     "D:\\x\\\\y",
-    "D:\\x\\",
+    "D:\\x\\\\",
     "D:\\CON\\x",
     "D:\\x\\nul.txt",
     "D:\\PROGRA~1\\x",
@@ -69,11 +70,17 @@ it.effect("TF6: C2 startup log, agent/hook bytes, warnings and fail-closed visib
     const path = yield* Path.Path;
     const file = path.join(yield* fs.makeTempDirectoryScoped(), "policy.json");
     expect(sha(example)).toBe(digest);
+    const laneHook = {
+      exe: "D:\\x\\.\\.\\hook.exe",
+      stateRoot: "D:\\CONx\\.x\\a..b\\COM0\\LPT10\\a~b\\",
+    };
     const valid = example.replace(
-      /D:.*lane-state/,
-      "D:\\\\CONx\\\\.x\\\\a..b\\\\COM0\\\\LPT10\\\\a~b",
+      /"laneHook": \{[^}]+\}/,
+      '"laneHook": ' + JSON.stringify(laneHook),
     );
-    expect(Policy.parsePolicyJson(valid, file, sha(valid))._tag).toBe("loaded");
+    const loaded = Policy.parsePolicyJson(valid, file, sha(valid));
+    if (loaded._tag !== "loaded") return expect.fail("C7 paths did not load");
+    expect(loaded.agents?.get("optimizer")?.laneHook).toEqual(laneHook);
     for (const [i, raw] of [example, ...changes.map(([a, b]) => example.replace(a, b))].entries()) {
       yield* fs.writeFileString(file, raw);
       const recorded: string[] = [];
