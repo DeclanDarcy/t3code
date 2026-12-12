@@ -1,3 +1,5 @@
+// orchestration-bridge seam
+import * as Neon from "@t3tools/orchestration-bridge/neon";
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -433,6 +435,8 @@ export const layer: Layer.Layer<
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    // orchestration-bridge seam
+    const checkRunForks = yield* Neon.forkGuard(projectionStore.findThread);
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
@@ -940,6 +944,15 @@ export const layer: Layer.Layer<
           });
         },
       );
+      // orchestration-bridge seam
+      const forkCheck = yield* checkRunForks(
+        run,
+        projection.contextTransfers,
+        handoffs,
+        sideChatHandoff,
+        settleStartFailure,
+      );
+      if (!forkCheck) return;
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS
@@ -1298,7 +1311,14 @@ export const layer: Layer.Layer<
           isProviderAdapterOpenSessionError(failure.cause) &&
           failure.cause.requiresSignIn === true;
         const workspaceMissing = failure._tag === "ProviderWorkspaceMissingError";
-        if (input.willRetry === true && !requiresSignIn && !workspaceMissing) return yield* failure;
+        // orchestration-bridge seam
+        if (
+          input.willRetry === true &&
+          !requiresSignIn &&
+          !workspaceMissing &&
+          Neon.retryable(failure)
+        )
+          return yield* failure;
         yield* settleStartFailure({
           signal: "provider-session-open-failure",
           title: "Provider session failed to open",
@@ -1450,7 +1470,12 @@ export const layer: Layer.Layer<
       ) {
         const loaded = yield* Effect.result(load);
         if (loaded._tag === "Success") return loaded.success;
-        if (input.willRetry === true && !outcomeUnknown(loaded.failure)) {
+        // orchestration-bridge seam
+        if (
+          input.willRetry === true &&
+          !outcomeUnknown(loaded.failure) &&
+          Neon.retryable(loaded.failure)
+        ) {
           return yield* loaded.failure;
         }
         yield* settleStartFailure({
@@ -1959,6 +1984,8 @@ export const layer: Layer.Layer<
             )).messages.find((message) => message.id === sourceRun.userMessageId);
             const forked = yield* Effect.result(
               session.forkThread({
+                // orchestration-bridge seam
+                ...forkCheck,
                 sourceProviderThread,
                 sourceProviderTurns: sourceProjection.providerTurns.filter(
                   (turn) =>
@@ -1974,6 +2001,9 @@ export const layer: Layer.Layer<
               }),
             );
             if (forked._tag === "Success") return forked.success;
+            // orchestration-bridge seam
+            if (!Neon.retryable(forked.failure))
+              return yield* loadFromProvider(Effect.fail(forked.failure));
             if (input.willRetry === true) return yield* forked.failure;
             if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
             // Retries are spent (e.g. the source's native session is gone): start fresh with portable history.
@@ -2315,7 +2345,9 @@ export const layer: Layer.Layer<
         // resumed it without answering. A fresh session would split the conversation.
         if (
           resumed._tag === "Failure" &&
-          (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
+          // orchestration-bridge seam
+          (!Neon.retryable(resumed.failure) ||
+            resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
             outcomeUnknown(resumed.failure))
         ) {
           return yield* loadFromProvider(Effect.fail(resumed.failure));
@@ -2849,6 +2881,8 @@ export const layer: Layer.Layer<
         ) {
           if (
             resumeFellBack ||
+            // orchestration-bridge seam
+            !Neon.retryable(error) ||
             !nativeSessionLoadFailed(error) ||
             outcomeUnknown(error) ||
             !(yield* isCurrentAttemptInStatus("running")) ||

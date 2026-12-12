@@ -29,6 +29,8 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpProtocol from "effect-acp/protocol";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+// orchestration-bridge seam
+import * as Neon from "../../../orchestration-bridge/src/neon.ts";
 import { AgentScope, AgentScopeThreadId, RAISE_OOM_SCORE_LINE } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
@@ -1811,7 +1813,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     }),
   ).pipe(Effect.provideService(Scope.Scope, runtimeScope));
 
-  const acp = yield* Effect.service(EffectAcpClient.AcpClient).pipe(Effect.provide(acpContext));
+  const acp = yield* Effect.service(EffectAcpClient.AcpClient).pipe(
+    Effect.provide(acpContext),
+    // orchestration-bridge seam
+    Effect.map(Neon.guardClient(options)),
+  );
 
   // Counts applied `config_option_update`s; see setConfigOption.
   const configOptionUpdates = yield* Ref.make(0);

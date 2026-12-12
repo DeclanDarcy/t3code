@@ -1,3 +1,7 @@
+// orchestration-bridge seam
+import * as Neon from "@t3tools/orchestration-bridge/neon";
+// orchestration-bridge seam
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
@@ -66,6 +70,8 @@ import {
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
 import {
+  // orchestration-bridge seam
+  antigravityAppendsSystemPrompt,
   antigravityModelOptions,
   antigravityServesT3Code,
   antigravitySessionMode,
@@ -446,6 +452,12 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
     const profileDirectory = directories.profile;
+    // orchestration-bridge seam
+    const neon = yield* Neon.instance(
+      profileDirectory,
+      yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2),
+      antigravityAppendsSystemPrompt,
+    );
     // Only a session reports whether agy offers Auto, so keep the last answer across restarts.
     const runtimeModesPath = path.join(profileDirectory, "t3-runtime-modes.json");
     const rememberedRuntimeModes = yield* fileSystem.readFileString(runtimeModesPath).pipe(
@@ -637,13 +649,16 @@ export const AntigravityDriver: ProviderDriver<
       );
       const profile = yield* prepareAntigravityProfile({
         profileDirectory,
-        baseEnv: processEnvironment,
+        // orchestration-bridge seam
+        baseEnv: neon.profileEnvironment(processEnvironment),
         auth,
         userHome,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        // orchestration-bridge seam
+        Effect.mapError(Neon.setupFailure(instanceId)),
         Effect.mapError((cause) =>
           isNodeRuntimeUnavailableError(cause.cause)
             ? new ProviderSetupError({
@@ -745,6 +760,8 @@ export const AntigravityDriver: ProviderDriver<
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, profileMcpLogFile, ...runtimeInput } = input;
+      // orchestration-bridge seam
+      const activation = yield* neon.spawn(input);
       const { executable, spawn, profileMcpNames } = yield* prepareSpawn(
         runtimeInput.cwd,
         threadEnvironment === undefined
@@ -756,7 +773,8 @@ export const AntigravityDriver: ProviderDriver<
         ...runtimeInput,
         authMethod: auth.authMethod,
         childProcessSpawner: spawner,
-        spawn,
+        // orchestration-bridge seam
+        ...(yield* Neon.runtimeOptions(activation, spawn, environment, threadEnvironment)),
         profileMcpNames,
       }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
@@ -780,6 +798,8 @@ export const AntigravityDriver: ProviderDriver<
       });
       return {
         ...runtime,
+        // orchestration-bridge seam
+        ...Neon.bind(activation),
         setMode: (modeId: string) =>
           runtime.getModeState.pipe(
             Effect.flatMap((modeState) =>
@@ -1281,7 +1301,12 @@ export const AntigravityDriver: ProviderDriver<
       snapshotForCwd: (cwd) =>
         !enabled
           ? provider.snapshot.getSnapshot
-          : discoverAntigravitySkills({ cwd, userHome, profileDirectory }).pipe(
+          : // orchestration-bridge seam
+            discoverAntigravitySkills({
+              cwd,
+              userHome: neon.skillHome(userHome, directories.runtimeTemp),
+              profileDirectory,
+            }).pipe(
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provideService(Path.Path, path),
               Effect.flatMap((skills) => provider.snapshotForCwd(cwd, skills)),

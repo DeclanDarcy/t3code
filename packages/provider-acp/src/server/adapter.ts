@@ -148,7 +148,13 @@ import {
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+// orchestration-bridge seam
+import * as Neon from "../../../orchestration-bridge/src/neon.ts";
+// orchestration-bridge seam
+import {
+  buildRuntimeInstructions,
+  buildWorkspaceInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -9997,7 +10003,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         // A new process is only needed when this one is gone or belongs to another thread:
         // replacing it ends the agent's terminals, and with them any dev server it started.
         const startFreshSession = Effect.fnUntraced(function* (threadId: ThreadId | null) {
-          if (threadId !== runtimeThreadId || (yield* Ref.get(runtimeRestartRequired))) {
+          // orchestration-bridge seam
+          if (
+            threadId !== runtimeThreadId ||
+            (yield* Ref.get(runtimeRestartRequired)) ||
+            (yield* Neon.mustReplace(runtime, threadId))
+          ) {
             return yield* startReplacementAcpRuntime(threadId, (candidate) =>
               commitReplacementSession(threadId, candidate),
             );
@@ -11200,25 +11211,35 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             deliveredContext,
             isNativeSlashCommand,
           );
-          const text = t3AcpPromptWithInstructions({
-            prompt: messageText,
-            state: instructionState,
-            ...(previousInstructionState === undefined || compactionMarker !== undefined
-              ? {}
-              : { previousState: previousInstructionState }),
-          });
+          // orchestration-bridge seam
+          const text = Neon.roleRuntime(runtime)
+            ? messageText
+            : t3AcpPromptWithInstructions({
+                prompt: messageText,
+                state: instructionState,
+                ...(previousInstructionState === undefined || compactionMarker !== undefined
+                  ? {}
+                  : { previousState: previousInstructionState }),
+              });
           const sessionSetup = yield* Ref.get(activeSessionSetup);
-          const runtimeInstructions = buildRuntimeInstructions({
-            agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
-            harness: flavor.runtimeHarness ?? driver,
-            model: turnInput.modelSelection.model,
-            runtimePolicy: turnInput.runtimePolicy,
-            pullRequestLinking:
-              sessionSetup === null ||
-              flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
-          });
+          // orchestration-bridge seam
+          const runtimeInstructions = Neon.roleRuntime(runtime)
+            ? buildWorkspaceInstructions(turnInput.runtimePolicy)
+            : buildRuntimeInstructions({
+                agentFeedback: instructionState.hasT3Mcp
+                  ? (turnInput.agentFeedback ?? "off")
+                  : "off",
+                harness: flavor.runtimeHarness ?? driver,
+                model: turnInput.modelSelection.model,
+                runtimePolicy: turnInput.runtimePolicy,
+                pullRequestLinking:
+                  sessionSetup === null ||
+                  flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
+              });
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =
+            // orchestration-bridge seam
+            Neon.includeRuntimeBlock(runtimeInstructions) &&
             !isNativeSlashCommand &&
             (compactionMarker !== undefined ||
               (yield* Ref.get(promptRuntimeInstructions)).get(sessionId) !== runtimeInstructions);
@@ -11255,7 +11276,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const restartRuntimeAfterTeardownIfRequired = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
         ) {
-          const restartRequired = yield* Ref.get(runtimeRestartRequired);
+          // orchestration-bridge seam
+          const restartRequired =
+            (yield* Ref.get(runtimeRestartRequired)) ||
+            (yield* Neon.mustReplace(runtime, threadId));
           if (!restartRequired) return false;
           yield* reportStartupPhase("launch");
           yield* restartAcpRuntime(threadId).pipe(
@@ -13332,7 +13356,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   );
                   const replacement = yield* startFreshSession(
                     rollbackInput.providerThread.appThreadId,
-                  ).pipe(Effect.retry({ times: 1 }));
+                  ).pipe(
+                    // orchestration-bridge seam
+                    Effect.retry({ times: 1, while: Neon.retryable }),
+                  );
                   const now = yield* DateTime.now;
                   return {
                     providerThread: {
@@ -13371,9 +13398,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               return yield* runtimeTransitionPermit.withPermit(
                 Effect.gen(function* () {
                   yield* awaitRuntimeTeardown();
+                  // orchestration-bridge seam
+                  yield* Neon.checkNativeFork(runtime, forkInput);
                   useProviderThreadIdentity(forkInput.sourceProviderThread);
                   yield* restartRuntimeAfterTeardownIfRequired(
-                    forkInput.sourceProviderThread.appThreadId,
+                    // orchestration-bridge seam
+                    Neon.forkActivationThread(
+                      runtime,
+                      forkInput.sourceProviderThread.appThreadId,
+                      forkInput.targetThreadId,
+                    ),
                   ).pipe(Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))));
                   if (!capabilities.threads.canForkThread) {
                     return yield* new ProviderAdapter.ProviderAdapterProtocolError({

@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Effect has no incremental digest or free-space query.
+// orchestration-bridge seam
+import * as Neon from "@t3tools/orchestration-bridge/neon";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -1054,7 +1056,8 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
           : /page-size\.cc|Compile-time page size does not match/.test(stderr)
             ? LARGE_PAGE_KERNEL_MESSAGE
             : "The downloaded Antigravity runtime could not start in this environment.";
-        return installationError("verify", detail, cause);
+        // orchestration-bridge seam
+        return installationError("verify", Neon.reason(cause) ?? detail, cause);
       }),
     );
 

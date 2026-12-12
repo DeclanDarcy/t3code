@@ -1,3 +1,5 @@
+// orchestration-bridge seam
+import { isRefusal } from "../../../orchestration-bridge/src/refusal.ts";
 import {
   GoogleAccountVerificationUrl,
   type NodeId,
@@ -126,6 +128,8 @@ function curatedCauseMessages(cause: unknown): {
         continue;
       }
       if (typeof cause !== "object") break;
+      // orchestration-bridge seam
+      if (isRefusal(cause)) return { known: cause.message, category: categoryMessage() };
       const tag = (cause as Record<string, unknown>)._tag;
       switch (tag) {
         case "ContextHandoffBudgetError":

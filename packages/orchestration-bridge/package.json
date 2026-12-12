@@ -7,6 +7,10 @@
       "types": "./src/constants.ts",
       "import": "./src/constants.ts"
     },
+    "./neon": {
+      "types": "./src/neon.ts",
+      "import": "./src/neon.ts"
+    },
     "./policy": {
       "types": "./src/policy.ts",
       "import": "./src/policy.ts"

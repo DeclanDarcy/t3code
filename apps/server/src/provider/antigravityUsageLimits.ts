@@ -1,3 +1,5 @@
+// orchestration-bridge seam
+import * as Neon from "@t3tools/orchestration-bridge/neon";
 import {
   ProviderDriverKind,
   type AntigravitySettings,
@@ -127,6 +129,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  // orchestration-bridge seam
+  const isolated = yield* Neon.isolateUsage(input.environment);
   const caBundlePath = yield* resolveAntigravityCaBundle(
     yield* HostProcess.Platform,
     input.environment,
@@ -150,7 +154,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     if (!hasToken) {
       yield* fs.remove(usageTokenPath, { force: true });
       // Personal sign-ins only: for Gemini Enterprise, agy reports buckets that ignore the shared quota pool.
-      if (input.authMethod !== "oauth-personal") {
+      // orchestration-bridge seam
+      if (isolated || input.authMethod !== "oauth-personal") {
         return makeUnavailableUsageLimits({
           checkedAt,
           reason: "unsupported",
