@@ -33,6 +33,8 @@ const changes = [
   ['"t3Tools": []', '"t3Tools":[" "]'],
   ["bin\\\\orchestration", "bin/orchestration"],
   ["lane-state", "lane;state"],
+  [/D:.*\.exe/, "D:\\\\"],
+  [/D:.*lane-state/, "D:\\\\"],
 ] as const;
 it.effect("TF6: C2 startup log, agent/hook bytes, N1-N14 warnings and fail-closed visibility", () =>
   Effect.gen(function* () {

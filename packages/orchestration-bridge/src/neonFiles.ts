@@ -264,10 +264,12 @@ async function prefix(findings: Findings) {
   const folder = ".orchestration";
   const relative = folder + "/prefix.md";
   try {
-    if ((await NodeFSP.lstat(NodePath.join(findings.root, folder))).isSymbolicLink()) {
+    const directory = await NodeFSP.lstat(NodePath.join(findings.root, folder));
+    if (directory.isSymbolicLink()) {
       findings.add(folder, "link");
       return;
     }
+    if (!directory.isDirectory()) refuse("prefix unreadable");
     const file = NodePath.join(findings.root, relative);
     if (linkReason(await NodeFSP.lstat(file))) {
       findings.add(relative, "link");

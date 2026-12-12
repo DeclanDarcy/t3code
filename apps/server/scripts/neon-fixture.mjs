@@ -16,6 +16,18 @@ const record = (event) =>
 const mode = () => NodeFS.readFileSync(NodePath.join(root, "mode"), "utf8");
 record({ args, cwd: process.cwd(), names: Object.keys(process.env).sort() });
 if (args.includes("--login")) process.exit(1);
+if (args[0] === "usage") {
+  const expected = NodePath.join(root, "user");
+  if (process.env.HOME !== expected || process.env.USERPROFILE !== expected) process.exit(2);
+  const buckets = [{ id: "synthetic", remaining_fraction: 1 }];
+  console.log(
+    JSON.stringify({
+      status: "SUCCESS",
+      command: { name: "usage", data: { groups: [{ buckets }] } },
+    }),
+  );
+  process.exit(0);
+}
 
 const configOptions = [
   {
@@ -45,6 +57,11 @@ const server = NodeHttp.createServer(async (req, res) => {
   }
   const scenario = mode();
   attempts++;
+  if (scenario === "delayed-resume-fallback" && attempts === 1) {
+    NodeFS.appendFileSync(log, line('Agent "' + agent + '" not found, falling back to default'));
+    res.writeHead(404).end();
+    return;
+  }
   if (scenario === "hang") return;
   if (scenario === "retry") {
     if (attempts === 1) {

@@ -6,6 +6,7 @@ import * as NodeURL from "node:url";
 import * as PlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   ChatFileAttachment,
   CheckpointId,
@@ -22,6 +23,7 @@ import {
   ThreadId,
   type ProviderInstallState,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import { profileCases, profileChecks, mcpConfig } from "./neonCases.testkit.ts";
 import * as Policy from "@t3tools/orchestration-bridge/policy";
@@ -49,6 +51,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as ProviderHostLive from "../ProviderHostLive.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import { AntigravityDriver } from "./AntigravityDriver.ts";
+import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
 import { resolveAntigravityInstanceDirectories } from "../antigravityAuthSupport.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -186,7 +189,7 @@ const paths = Effect.fn("test.neonPaths")(function* (policy = "normal") {
       .map((line) => JSON.parse(line) as Event);
   const env: NodeJS.ProcessEnv = { ...process.env, USERPROFILE: home, HOME: home };
   delete env.ORCHESTRATION_BRIDGE_POLICY;
-  if (policy !== "unset") env.ORCHESTRATION_BRIDGE_POLICY = policyFile;
+  if (policy !== "unset") env.ORCHESTRATION_BRIDGE_POLICY = policy.trim() ? policyFile : policy;
   return {
     root,
     exe,
@@ -301,6 +304,36 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
   let next = 0;
   const serial = () => String(++next);
   const command = () => CommandId.make("nf-" + serial());
+  const dispatch = (threadId: ThreadId, text = "Hello") =>
+    orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: command(),
+      threadId,
+      messageId: MessageId.make("msg-" + serial()),
+      createdBy: "user",
+      creationSource: "web",
+      text,
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "start_immediately" },
+    });
+  const settle = Effect.fn("test.neonSettle")(function* (threadId: ThreadId) {
+    const runId = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!.id;
+    yield* worker.drain();
+    yield* orchestrator.streamDomainEventsFrom(0).pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === runId &&
+          ["waiting", "completed", "failed", "interrupted", "cancelled"].includes(
+            event.payload.status,
+          ),
+      ),
+      Stream.runHead,
+    );
+    yield* worker.drain();
+    return yield* orchestrator.getThreadProjection(threadId);
+  });
   const create = Effect.fn("test.neonThread")(function* (
     role: string | null = optimizer,
     tags?: string[],
@@ -455,7 +488,19 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
       remove: orchestrator.dispatch({ type: "thread.delete", commandId: command(), threadId }),
     };
   });
-  return { ...p, profile, agent, create, instance, manager, worker, orchestrator };
+  return {
+    ...p,
+    profile,
+    agent,
+    create,
+    instance,
+    manager,
+    worker,
+    orchestrator,
+    command,
+    dispatch,
+    settle,
+  };
 });
 type Harness = Effect.Success<ReturnType<typeof setup>>;
 function scenario<A, E>(run: (h: Harness) => Effect.Effect<A, E>, policy = "normal") {
@@ -818,6 +863,9 @@ it.live("TF5: unreadable prefixes and missing append support", () =>
   scenario(
     Effect.fnUntraced(function* (h) {
       const lane = yield* h.create();
+      const blocked = yield* h.create();
+      put(NodePath.dirname(blocked.prefix));
+      yield* rejected(blocked.open(), launch + "prefix unreadable");
       put(lane.prefix, Buffer.from([0xc3, 0x28]));
       yield* rejected(lane.open(), launch + "prefix unreadable");
       NodeFS.unlinkSync(lane.prefix);
@@ -880,6 +928,21 @@ it.live.each(
       expect(h.opens()).toHaveLength(mode.includes("version") ? 0 : 1);
       expect(h.prompts()).toHaveLength(0);
       expect(JSON.stringify(h.events())).not.toContain("NF_PRIVATE_RESPONSE_MARKER");
+    }),
+  ),
+);
+
+it.live("TF7: rechecks the resume segment after a fallback flushed during the first 404", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const lane = yield* h.create();
+      h.mode("delayed-resume-fallback");
+      yield* rejected(lane.open("existing"), check + "agent not applied");
+      expect(h.opens().map((event) => event.method)).toEqual(["session/resume"]);
+      expect(h.prompts()).toHaveLength(0);
+      h.mode("normal");
+      yield* lane.open("existing");
+      expect(h.opens().map((event) => event.method)).toEqual(["session/resume", "session/resume"]);
     }),
   ),
 );
@@ -1082,23 +1145,211 @@ it.live("TF8: neither endpoint of a fork may be a role", () =>
   ),
 );
 
+function observeSession(h: Harness, load = "normal") {
+  const adapter = h.instance.orchestrationAdapter;
+  const open = adapter.openSession;
+  const calls: string[] = [];
+  const starts: ProviderAdapter.ProviderAdapterV2TurnInput[] = [];
+  const errors: Error[] = [];
+  vi.spyOn(adapter, "openSession").mockImplementation((input) =>
+    open(input).pipe(
+      Effect.tap((session) =>
+        Effect.sync(() => {
+          const { ensureThread, resumeThread, forkThread, startTurn } = session;
+          const record = (step: string) =>
+            Effect.sync(() => {
+              calls.push(step);
+            });
+          vi.spyOn(session, "ensureThread").mockImplementation((args) =>
+            record(args.forceNewNativeThread ? "fresh" : "ensure").pipe(
+              Effect.andThen(
+                ensureThread(load === "refuse" ? { ...args, forceNewNativeThread: true } : args),
+              ),
+            ),
+          );
+          vi.spyOn(session, "resumeThread").mockImplementation((args) =>
+            record("resume").pipe(Effect.andThen(resumeThread(args))),
+          );
+          vi.spyOn(session, "forkThread").mockImplementation((args) =>
+            record("fork").pipe(Effect.andThen(forkThread(args))),
+          );
+          vi.spyOn(session, "startTurn").mockImplementation((args) =>
+            record("start").pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  starts.push(args);
+                }),
+              ),
+              Effect.andThen(startTurn(args)),
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  errors.push(error);
+                }),
+              ),
+            ),
+          );
+          // Force a real guarded session/new in ensureThread, after openSession has succeeded.
+          if (load === "refuse") h.mode("fallback");
+        }),
+      ),
+    ),
+  );
+  return { calls, starts, errors };
+}
+
+function expectRefusal(projection: OrchestrationV2ThreadProjection, message: string) {
+  const run = projection.runs.at(-1)!;
+  expect(run.status).toBe("failed");
+  expect(projection.attempts.filter((attempt) => attempt.runId === run.id)).toHaveLength(1);
+  expect(
+    projection.turnItems.flatMap((item) =>
+      item.runId === run.id && item.type === "error" ? [item.failure.message] : [],
+    ),
+  ).toEqual([message]);
+  expect(projection.contextHandoffs).toHaveLength(0);
+}
+
+it.live("TF8: dispatch settles a loaded startTurn profile refusal without native recovery", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const trace = observeSession(h);
+      const lane = yield* h.create();
+      yield* h.dispatch(lane.threadId);
+      expect((yield* h.settle(lane.threadId)).runs[0]?.status).toBe("completed");
+      yield* lane.setTag("orchestration", false);
+      yield* lane.setTag(tag(optimizer), false);
+      put(NodePath.join(h.profile, "AGENTS.md"), "synthetic");
+      yield* h.dispatch(lane.threadId);
+      const projection = yield* h.settle(lane.threadId);
+      expect(trace.calls).toEqual(["ensure", "start", "start"]);
+      expect(trace.errors).toMatchObject([
+        { cause: { _tag: "AcpTransportError", cause: { _tag: "ProviderSetupError" } } },
+      ]);
+      expectRefusal(projection, "Orchestration profile check: refused: profile:AGENTS.md");
+      expect(h.spawns()).toHaveLength(1);
+      expect(h.opens()).toHaveLength(1);
+      expect(h.prompts()).toHaveLength(1);
+    }),
+  ),
+);
+
+it.live("TF8: dispatch settles an ensureThread refusal without replay", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const trace = observeSession(h, "refuse");
+      const lane = yield* h.create();
+      yield* h.dispatch(lane.threadId);
+      expectRefusal(yield* h.settle(lane.threadId), check + "agent not applied");
+      expect(trace.calls).toEqual(["ensure"]);
+      expect(h.spawns()).toHaveLength(1);
+      expect(h.opens().map((e) => e.method)).toEqual(["session/new", "session/new"]);
+      expect(h.prompts()).toHaveLength(0);
+    }),
+  ),
+);
+
+it.live("TF8: dispatch settles a resume refusal without a fresh session", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const trace = observeSession(h);
+      const lane = yield* h.create();
+      yield* h.dispatch(lane.threadId);
+      expect((yield* h.settle(lane.threadId)).runs[0]?.status).toBe("completed");
+      const first = trace.starts[0]!;
+      yield* h.manager.forgetLoadedProviderThread({
+        ...first,
+        providerSessionId: first.providerThread.providerSessionId!,
+      });
+      yield* lane.setTag(tag(optimizer), false);
+      yield* lane.setTag(tag(build));
+      put(lane.hook, hooks(build, h.exe, h.state));
+      h.mode("resume-fallback");
+      yield* h.dispatch(lane.threadId);
+      expectRefusal(yield* h.settle(lane.threadId), check + "agent not applied");
+      expect(trace.calls).toEqual(["ensure", "start", "resume"]);
+      expect(h.spawns()).toHaveLength(2);
+      expect(h.opens().map((e) => e.method)).toEqual([
+        "session/new",
+        "session/new",
+        "session/resume",
+      ]);
+      expect(h.prompts()).toHaveLength(1);
+    }),
+  ),
+);
+
+it.live.each([
+  { sourceRole: true, targetRole: false, busy: true },
+  { sourceRole: false, targetRole: true, busy: true },
+  { sourceRole: false, targetRole: false, busy: true },
+  { sourceRole: true, targetRole: false, busy: false },
+])(
+  "TF8: dispatch fork sourceRole=$sourceRole targetRole=$targetRole busy=$busy",
+  ({ sourceRole, targetRole, busy }) =>
+    scenario(
+      Effect.fnUntraced(function* (h) {
+        const trace = observeSession(h);
+        const source = yield* h.create(sourceRole ? optimizer : null);
+        yield* h.dispatch(source.threadId, "Visible parent history");
+        const parent = yield* h.settle(source.threadId);
+        expect(parent.runs[0]?.status).toBe("completed");
+        const target = ThreadId.make("mcp:fork");
+        yield* h.orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: h.command(),
+          sourceThreadId: source.threadId,
+          targetThreadId: target,
+          sourcePoint: { type: "latest_stable" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        put(NodePath.join(h.state, hash(target) + ".json"), "{}");
+        if (sourceRole !== targetRole) {
+          for (const name of ["orchestration", tag(optimizer)]) {
+            yield* h.orchestrator.dispatch({
+              type: "thread.tag.set",
+              commandId: h.command(),
+              threadId: target,
+              tag: name,
+              tagged: targetRole,
+            });
+          }
+        }
+        yield* h.dispatch(target, "Fork prompt");
+        const planned = yield* h.orchestrator.getThreadProjection(target);
+        expect(planned.contextTransfers).toMatchObject([
+          { status: "pending", targetRunId: planned.runs[0]!.id },
+        ]);
+        // Plan the native fork while idle, then commit the newer source run before the worker acts.
+        if (busy) yield* h.dispatch(source.threadId, "Newer parent message");
+        const result = yield* h.settle(target);
+        if (busy) yield* h.settle(source.threadId);
+        expect(h.opens().map((event) => event.method)).toEqual(["session/new", "session/new"]);
+        if (sourceRole || targetRole) {
+          expectRefusal(result, launch + "fork refused");
+          expect(trace.calls).toEqual(["ensure", "start", busy ? "start" : "fork"]);
+          expect(trace.starts.map((turn) => turn.threadId)).not.toContain(target);
+          expect(h.prompts()).toHaveLength(busy ? 2 : 1);
+        } else {
+          expect(result.runs[0]?.status).toBe("completed");
+          expect(result.contextTransfers).toMatchObject([{ status: "resolved_portable" }]);
+          expect(result.contextHandoffs).toMatchObject([{ strategy: "full_thread_summary" }]);
+          expect(trace.starts.find((turn) => turn.threadId === target)?.message.text).toContain(
+            "Visible parent history",
+          );
+          expect(trace.calls.filter((call) => call === "ensure")).toHaveLength(2);
+          expect(trace.calls).not.toContain("fork");
+        }
+      }),
+    ),
+);
+
 it.live("TF7: dispatch settles the role's first run once, with the fixed error and no prompt", () =>
   scenario(
     Effect.fnUntraced(function* (h) {
       const { threadId } = yield* h.create();
       h.mode("fallback");
-      yield* h.orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("dispatch"),
-        threadId,
-        messageId: MessageId.make("msg"),
-        createdBy: "user",
-        creationSource: "web",
-        text: "Hello",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* h.dispatch(threadId);
       yield* h.worker.drain();
       const projection = yield* h.orchestrator.getThreadProjection(threadId);
       expect(projection.runs.map((r) => r.status)).toEqual(["failed"]);
@@ -1114,7 +1365,7 @@ it.live("TF7: dispatch settles the role's first run once, with the fixed error a
   ),
 );
 
-it.live.each(["unset", "normal", "invalid"])(
+it.live.each(["unset", "", "  ", "normal", "invalid"])(
   "TF3: skill roots and user skills.json with policy %s",
   (policy) =>
     scenario(
@@ -1138,10 +1389,40 @@ it.live.each(["unset", "normal", "invalid"])(
           JSON.stringify({ entries: [{ path: configured }] }),
         );
         const snapshot = yield* h.instance.snapshotForCwd!(cwd);
+        const upstream = policy === "unset" || !policy.trim();
         expect(snapshot.skills.map((s) => s.name).sort()).toEqual(
-          policy === "unset" ? ["declared", "global", "legacy", "local"] : ["local"],
+          upstream ? ["declared", "global", "legacy", "local"] : ["local"],
         );
+        if (upstream) {
+          put(NodePath.join(h.profile, "AGENTS.md"), "synthetic");
+          yield* (yield* h.create(null)).open();
+          yield* title(h).pipe(Effect.ignore);
+          expect(h.spawns()).toHaveLength(2);
+          expect(NodeFS.existsSync(NodePath.join(h.profile, mcpConfig))).toBe(false);
+        }
       }),
       policy,
     ),
+);
+
+it.live.each(["normal", "unset"])("TF3: usage without an instance token, policy %s", (policy) =>
+  Effect.gen(function* () {
+    const p = yield* paths(policy);
+    const usage = yield* makeAntigravityUsageProbe({
+      profileDirectory: NodePath.join(p.root, "profile"),
+      authMethod: "oauth-personal",
+      environment: p.env,
+      executable: Effect.succeed({ executablePath: p.binaryPath, version: "1.5.29" }),
+    }).pipe(Effect.provideService(HostProcess.Environment, p.env));
+    const result = yield* usage.probe;
+    if (policy === "normal") {
+      expect(result.unavailable?.reason).toBe("unsupported");
+      expect(p.spawns()).toHaveLength(0);
+    } else {
+      expect(p.spawns()).toMatchObject([
+        { args: ["usage", "--json"], names: expect.arrayContaining(["HOME", "USERPROFILE"]) },
+      ]);
+      expect(result.windows.map((window) => window.id)).toEqual(["synthetic"]);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

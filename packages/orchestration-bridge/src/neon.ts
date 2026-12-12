@@ -17,6 +17,7 @@ import { checkLaunch, checkProfile, prepareLog, writeAgent } from "./neonFiles.t
 import {
   evaluateThreadToolPolicy,
   OrchestrationBridgePolicy,
+  policyPath,
   roleSlug,
   type AgentSpec,
   type PolicyLoadState,
@@ -60,11 +61,25 @@ export function setupFailure<E>(instanceId: ProviderInstanceId) {
       : cause;
   };
 }
+const isolation = Symbol("orchestration-bridge isolated profile");
+const policyContext = Effect.gen(function* () {
+  const policy = yield* Effect.serviceOption(OrchestrationBridgePolicy);
+  const state: PolicyLoadState = Option.isSome(policy)
+    ? policy.value.policyState
+    : { _tag: "unset" };
+  const isolate = state._tag !== "unset" || !!policyPath(yield* HostProcess.Environment);
+  return { state, isolate };
+});
+
+export function isolateUsage(environment: NodeJS.ProcessEnv) {
+  return Effect.map(policyContext, ({ isolate }) => isolate || !!policyPath(environment));
+}
+
 export const isolatedProfile = Effect.fn("OrchestrationBridge.isolatedProfile")(function* (
   profile: string,
   environment: NodeJS.ProcessEnv | undefined,
 ) {
-  const isolated = environment?.[ORCHESTRATION_POLICY_ENV] !== undefined;
+  const isolated = !!environment && (isolation in environment || !!policyPath(environment));
   if (isolated) yield* checked(() => checkProfile(profile));
   return isolated;
 });
@@ -83,13 +98,7 @@ export const instance = Effect.fn("OrchestrationBridge.neonInstance")(function* 
   projection: Option.Option<Projection>,
   supportsAppend: (result: Effect.Success<ReturnType<Agent["initialize"]>>) => boolean,
 ) {
-  const policy = yield* Effect.serviceOption(OrchestrationBridgePolicy);
-  const state: PolicyLoadState = Option.isSome(policy)
-    ? policy.value.policyState
-    : { _tag: "unset" };
-  const isolate =
-    state._tag !== "unset" ||
-    (yield* HostProcess.Environment)[ORCHESTRATION_POLICY_ENV] !== undefined;
+  const { state, isolate } = yield* policyContext;
   if (state._tag === "loaded") {
     for (const spec of state.agents?.values() ?? []) {
       yield* checked(() => writeAgent(profile, spec)).pipe(
@@ -144,7 +153,7 @@ export const instance = Effect.fn("OrchestrationBridge.neonInstance")(function* 
     spawn,
     skillHome: (userHome: string, runtimeTemp: string) => (isolate ? runtimeTemp : userHome),
     profileEnvironment: (env: NodeJS.ProcessEnv) =>
-      isolate ? { ...env, [ORCHESTRATION_POLICY_ENV]: "" } : env,
+      isolate ? { ...env, [ORCHESTRATION_POLICY_ENV]: "", [isolation]: true } : env,
   };
 });
 
@@ -205,6 +214,30 @@ export const checkFork = Effect.fn("OrchestrationBridge.checkFork")(function* (
   if (!current) return;
   if (current.spec || (yield* current.classify(source)) || (yield* current.classify(target)))
     return yield* launchFailure("fork refused");
+});
+
+// The adapter can replace its ACP runtime while the managed session stays alive.
+const forkRuntime = Symbol("orchestration-bridge fork runtime");
+export function bindFork(runtime: () => object) {
+  return binding(runtime()) ? { [forkRuntime]: runtime } : {};
+}
+
+export const allowPortableFork = Effect.fn("OrchestrationBridge.allowPortableFork")(function* <E>(
+  session: object,
+  source: ThreadId,
+  target: ThreadId,
+  settle: (failure: { signal: string; title: string; error: Error }) => Effect.Effect<void, E>,
+) {
+  const runtime = (session as { [forkRuntime]?: () => object })[forkRuntime];
+  if (!runtime) return true;
+  const result = yield* Effect.result(checkFork(runtime(), source, target));
+  if (result._tag === "Success") return true;
+  yield* settle({
+    signal: "provider-thread-load-failure",
+    title: "Provider turn failed to start",
+    error: result.failure,
+  });
+  return false;
 });
 
 type Client = AcpClient["Service"];
@@ -278,12 +311,9 @@ export { linkReason } from "./neonFiles.ts";
 export const checkHelper = Effect.fn("OrchestrationBridge.checkHelper")(function* (
   profile: string,
 ) {
-  const state = yield* Effect.serviceOption(OrchestrationBridgePolicy);
-  const active =
-    (Option.isSome(state) && state.value.policyState._tag !== "unset") ||
-    (yield* HostProcess.Environment)[ORCHESTRATION_POLICY_ENV] !== undefined;
+  const { isolate } = yield* policyContext;
   return (operation: string) =>
-    active
+    isolate
       ? checked(() => checkProfile(profile)).pipe(
           Effect.mapError(
             (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),

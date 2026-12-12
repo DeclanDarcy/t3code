@@ -50,7 +50,7 @@ export type AgentSpec = {
 
 export const roleSlug = /^[a-z][a-z0-9-]{0,62}$/;
 const commandPath = Schema.String.check(
-  Schema.isPattern(/^[A-Za-z]:\\[^"\x00-\x20/;,=^&|<>()%!:]*$/),
+  Schema.isPattern(/^[A-Za-z]:\\(?!\\)[^"\x00-\x20/;,=^&|<>()%!:]+$/),
 );
 const PolicyV2 = Schema.Struct({
   version: Schema.Literal(2),
@@ -172,10 +172,13 @@ export function parsePolicyJson(raw: string, path: string, sha256: string): Poli
   return { _tag: "loaded", path, sha256, roles };
 }
 
+export const policyPath = (environment: NodeJS.ProcessEnv | undefined) =>
+  environment?.[ORCHESTRATION_POLICY_ENV]?.trim() || undefined;
+
 export const loadPolicyFromEnvironment = Effect.fn("OrchestrationBridge.loadPolicyFromEnvironment")(
   function* () {
     const environment = yield* HostProcess.Environment;
-    const rawPath = environment[ORCHESTRATION_POLICY_ENV]?.trim();
+    const rawPath = policyPath(environment);
     if (!rawPath) {
       return { _tag: "unset" } satisfies PolicyLoadState;
     }

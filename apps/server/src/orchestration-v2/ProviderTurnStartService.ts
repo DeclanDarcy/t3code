@@ -2014,6 +2014,16 @@ export const layer: Layer.Layer<
               ])),
             };
           }
+          // orchestration-bridge seam
+          if (
+            !(yield* Neon.allowPortableFork(
+              session,
+              nativeForkTransfer.sourceThreadId,
+              projection.thread.id,
+              settleStartFailure,
+            ))
+          )
+            return undefined;
           const nativeForkFailed = nativeForkFailure !== undefined;
           const sourceItems = yield* ContextHandoffService.readForkHistoryItems(
             projectionStore,
@@ -2868,6 +2878,8 @@ export const layer: Layer.Layer<
         ) {
           if (
             resumeFellBack ||
+            // orchestration-bridge seam
+            !Neon.retryable(error) ||
             !nativeSessionLoadFailed(error) ||
             outcomeUnknown(error) ||
             !(yield* isCurrentAttemptInStatus("running")) ||

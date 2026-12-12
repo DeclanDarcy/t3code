@@ -187,13 +187,9 @@ export async function verify(
 ) {
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(5000)]);
   try {
-    let port: number | undefined;
     while (!signal.aborted) {
-      if (!port) {
-        const found = await evidence(file, request, signal);
-        if (found.ready) port = found.port;
-      }
-      if (port && (await metadata(port, request.sessionId, profile, spec, signal))) return;
+      const { ready, port } = await evidence(file, request, signal);
+      if (ready && port && (await metadata(port, request.sessionId, profile, spec, signal))) return;
       await NodeTimersPromises.setTimeout(100, undefined, { signal });
     }
   } catch (error) {
