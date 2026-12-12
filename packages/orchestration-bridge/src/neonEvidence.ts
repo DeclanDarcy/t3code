@@ -210,6 +210,7 @@ export async function verify(
   let read: Awaited<ReturnType<typeof evidence>> | undefined;
   let firstReady: number | undefined, portAt: number | undefined;
   let meta: MetadataFailure | "not called" = "not called";
+  let abortSuffix = "";
   let polls = 0;
   const onPort = () => {
     portAt ??= elapsed();
@@ -222,8 +223,12 @@ export async function verify(
         if (read.port) {
           const outcome = await metadata(read.port, request.sessionId, profile, spec, signal);
           if (outcome === true) return;
+          if (outcome === "aborted") {
+            if (meta === "not called") meta = outcome;
+            else abortSuffix = "; aborted in flight";
+            break;
+          }
           meta = outcome;
-          if (meta === "aborted") break;
         }
       }
       polls++;
@@ -246,6 +251,6 @@ export async function verify(
   const portTime = portAt === undefined ? "" : `; port at ${portAt} ms`;
   throw agentError(
     `no evidence (log: ${state}; lines ${lines}; parsed ${parsed}; requests ${requests}; ` +
-      `conversation lines ${conversations}; port: ${port}; metadata: ${meta}; polls ${polls}${readyTime}${portTime})`,
+      `conversation lines ${conversations}; port: ${port}; metadata: ${meta}; polls ${polls}${abortSuffix}${readyTime}${portTime})`,
   );
 }

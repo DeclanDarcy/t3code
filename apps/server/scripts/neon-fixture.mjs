@@ -68,7 +68,7 @@ const server = NodeHttp.createServer(async (req, res) => {
     res.writeHead(404).end();
     return;
   }
-  if (scenario === "hang") return;
+  if (scenario === "hang" || (scenario === "not-found-then-hang" && attempts > 1)) return;
   if (scenario === "delayed-not-found") {
     res.writeHead(400).end('{"code":"not_found"}');
     return;
@@ -91,7 +91,7 @@ const server = NodeHttp.createServer(async (req, res) => {
       return;
     }
   }
-  if (scenario === "404") {
+  if (scenario === "404" || scenario === "not-found-then-hang") {
     res.writeHead(404).end();
     return;
   }

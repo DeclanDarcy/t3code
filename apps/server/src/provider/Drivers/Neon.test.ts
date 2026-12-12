@@ -568,12 +568,11 @@ const rejected = Effect.fn("test.neonRefusal")(function* <A, E>(
   text: string | RegExp,
 ) {
   const result = yield* Effect.result(work);
-  expect(result._tag).toBe("Failure");
-  if (result._tag === "Failure") {
-    const message = Neon.reason(result.failure) ?? String(result.failure);
-    if (typeof text === "string") expect(message).toBe(text);
-    else expect(message).toMatch(text);
-  }
+  if (result._tag !== "Failure") return expect.fail("Expected a refusal");
+  const message = Neon.reason(result.failure) ?? String(result.failure);
+  if (typeof text === "string") expect(message).toBe(text);
+  else expect(message).toMatch(text);
+  return message;
 });
 const appendOf = (event?: Event) => event?._meta?.antigravity?.systemPrompt?.append;
 const forbidden = (item: string) => launch + "refused: " + item;
@@ -938,9 +937,9 @@ it.live("TF5: unreadable prefixes and missing append support", () =>
 );
 
 const noConversationLine =
-  /^Orchestration agent check: no evidence \(log: no matching conversation; lines 3; parsed 3; requests 1; conversation lines 0; port: seen; metadata: not called; polls \d+; port at \d+ ms\)$/;
+  /^Orchestration agent check: no evidence \(log: no matching conversation; lines 3; parsed 3; requests 1; conversation lines 0; port: seen; metadata: not called; polls [1-9]\d*; port at \d+ ms\)$/;
 const metadataNotFound =
-  /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not found; polls \d+; first ready \d+ ms; port at \d+ ms\)$/;
+  /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not found; polls [1-9]\d*(?:; aborted in flight)?; first ready \d+ ms; port at \d+ ms\)$/;
 
 it.live.each(
   (
@@ -949,12 +948,12 @@ it.live.each(
       ["other-fallback", "agent not applied"],
       [
         "no-request",
-        /^Orchestration agent check: no evidence \(log: no request line; lines 4; parsed 3; requests 0; conversation lines 1; port: seen; metadata: not called; polls \d+; port at \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: no request line; lines 4; parsed 3; requests 0; conversation lines 1; port: seen; metadata: not called; polls [1-9]\d*; port at \d+ ms\)$/,
       ],
       ["no-id", noConversationLine],
       [
         "wrong-id",
-        /^Orchestration agent check: no evidence \(log: no matching conversation; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not called; polls \d+; port at \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: no matching conversation; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not called; polls [1-9]\d*; port at \d+ ms\)$/,
       ],
       [
         "two-ids",
@@ -984,17 +983,21 @@ it.live.each(
       ].map((mode) => [mode, "evidence unreadable"] as const),
       [
         "no-port",
-        /^Orchestration agent check: no evidence \(log: ready; lines 3; parsed 3; requests 1; conversation lines 1; port: none; metadata: not called; polls \d+; first ready \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: ready; lines 3; parsed 3; requests 1; conversation lines 1; port: none; metadata: not called; polls [1-9]\d*; first ready \d+ ms\)$/,
       ],
       [
         "connection-error",
-        /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: connection error; polls \d+; first ready \d+ ms; port at \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: connection error; polls [1-9]\d*(?:; aborted in flight)?; first ready \d+ ms; port at \d+ ms\)$/,
       ],
       ["404", metadataNotFound],
       ["delayed-not-found", metadataNotFound],
       [
         "no-agent-fields",
-        /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: no agent fields; polls \d+; first ready \d+ ms; port at \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: no agent fields; polls [1-9]\d*(?:; aborted in flight)?; first ready \d+ ms; port at \d+ ms\)$/,
+      ],
+      [
+        "not-found-then-hang",
+        /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not found; polls [1-9]\d*; aborted in flight; first ready \d+ ms; port at \d+ ms\)$/,
       ],
       [
         "hang",
@@ -1007,7 +1010,14 @@ it.live.each(
     Effect.fnUntraced(function* (h) {
       const lane = yield* h.create();
       h.mode(mode);
-      yield* rejected(lane.open(), typeof detail === "string" ? check + detail : detail);
+      const message = yield* rejected(
+        lane.open(),
+        typeof detail === "string" ? check + detail : detail,
+      );
+      if (mode === "delayed-not-found") {
+        const times = /first ready (\d+) ms; port at (\d+) ms/.exec(message);
+        expect(Number(times?.[1])).toBeGreaterThan(Number(times?.[2]));
+      }
       expect(h.spawns()).toHaveLength(1);
       expect(h.opens()).toHaveLength(mode.includes("version") ? 0 : 1);
       expect(h.prompts()).toHaveLength(0);
