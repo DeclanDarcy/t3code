@@ -73,11 +73,11 @@ const server = NodeHttp.createServer(async (req, res) => {
     res.writeHead(400).end('{"code":"not_found"}');
     return;
   }
+  if (scenario === "connection-error" || (scenario === "retry" && attempts === 1)) {
+    req.socket.destroy();
+    return;
+  }
   if (scenario === "retry") {
-    if (attempts === 1) {
-      req.socket.destroy();
-      return;
-    }
     if (attempts === 2) {
       res.writeHead(404).end();
       return;
@@ -207,7 +207,8 @@ for await (const raw of input) {
           opens === 1 && scenario !== "no-port"
             ? line("Language server listening on random port at " + port + " for HTTP")
             : "";
-        segment += line("ACP Request received: " + method);
+        const request = "ACP Request received: " + method;
+        segment += scenario === "no-request" ? request + "\r\n" : line(request);
         segment += line("ACP Request received: session/set_model");
         if (
           ["fallback", "other-fallback"].includes(scenario) ||

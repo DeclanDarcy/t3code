@@ -30,12 +30,17 @@ type MetadataFailure = "connection error" | "not found" | "no agent fields" | "a
 async function evidence(file: string, request: Request, signal: AbortSignal, onPort: () => void) {
   let port: number | undefined, current: Segment | undefined, target: Segment | undefined;
   let sawNew = false;
+  let lineCount = 0,
+    parsed = 0,
+    conversations = 0;
   const stream = NodeFS.createReadStream(file, { signal });
   const lines = NodeReadline.createInterface({ input: stream, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
+      lineCount++;
       const message = /\S+:\d+\] (.*)$/.exec(line)?.[1];
-      if (!message) continue;
+      if (message === undefined) continue;
+      parsed++;
       const listening = /^Language server listening on random port at (\d+) for HTTP$/.exec(
         message,
       );
@@ -60,10 +65,12 @@ async function evidence(file: string, request: Request, signal: AbortSignal, onP
         )
           target = current;
       }
-      if (!current) continue;
-      if (/^Agent ".*" not found, falling back to default$/.test(message)) current.fallback = true;
+      if (current && /^Agent ".*" not found, falling back to default$/.test(message))
+        current.fallback = true;
       const created = /^Created conversation (\S+)$/.exec(message);
       if (created) {
+        conversations++;
+        if (!current) continue;
         current.conversations++;
         if (
           request.method === "new" &&
@@ -85,7 +92,7 @@ async function evidence(file: string, request: Request, signal: AbortSignal, onP
     log = request.method === "new" && sawNew ? "no matching conversation" : "no request line";
   else if (target.matches && target.conversations !== 1) log = target.conversations;
   else log = "ready";
-  return { log, port };
+  return { log, port, lines: lineCount, parsed, requests: current?.sequence ?? 0, conversations };
 }
 
 function field(value: unknown, key: string): unknown {
@@ -200,7 +207,7 @@ export async function verify(
   const start = performance.now();
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(5000)]);
   const elapsed = () => Math.floor(performance.now() - start);
-  let log: LogState = "no request line";
+  let read: Awaited<ReturnType<typeof evidence>> | undefined;
   let firstReady: number | undefined, portAt: number | undefined;
   let meta: MetadataFailure | "not called" = "not called";
   let polls = 0;
@@ -209,9 +216,8 @@ export async function verify(
   };
   try {
     while (!signal.aborted) {
-      const read = await evidence(file, request, signal, onPort);
-      log = read.log;
-      if (log === "ready") {
+      read = await evidence(file, request, signal, onPort);
+      if (read.log === "ready") {
         firstReady ??= elapsed();
         if (read.port) {
           const outcome = await metadata(read.port, request.sessionId, profile, spec, signal);
@@ -221,17 +227,25 @@ export async function verify(
         }
       }
       polls++;
-      if (typeof log === "number") break;
+      if (typeof read.log === "number") break;
       await NodeTimersPromises.setTimeout(100, undefined, { signal });
     }
   } catch (error) {
     if (!signal.aborted) throw isRefusal(error) ? error : unreadable();
   }
+  const {
+    log = "no request line",
+    lines = 0,
+    parsed = 0,
+    requests = 0,
+    conversations = 0,
+  } = read ?? {};
   const state = typeof log === "number" ? `${log} conversation lines` : log;
   const port = portAt === undefined ? "none" : "seen";
   const readyTime = firstReady === undefined ? "" : `; first ready ${firstReady} ms`;
   const portTime = portAt === undefined ? "" : `; port at ${portAt} ms`;
   throw agentError(
-    `no evidence (log: ${state}; port: ${port}; metadata: ${meta}; polls ${polls}${readyTime}${portTime})`,
+    `no evidence (log: ${state}; lines ${lines}; parsed ${parsed}; requests ${requests}; ` +
+      `conversation lines ${conversations}; port: ${port}; metadata: ${meta}; polls ${polls}${readyTime}${portTime})`,
   );
 }

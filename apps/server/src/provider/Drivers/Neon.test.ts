@@ -937,23 +937,30 @@ it.live("TF5: unreadable prefixes and missing append support", () =>
   ),
 );
 
-const noMatchingConversation =
-  /^Orchestration agent check: no evidence \(log: no matching conversation; port: seen; metadata: not called; polls \d+; port at \d+ ms\)$/;
+const noConversationLine =
+  /^Orchestration agent check: no evidence \(log: no matching conversation; lines 3; parsed 3; requests 1; conversation lines 0; port: seen; metadata: not called; polls \d+; port at \d+ ms\)$/;
 const metadataNotFound =
-  /^Orchestration agent check: no evidence \(log: ready; port: seen; metadata: not found; polls \d+; first ready \d+ ms; port at \d+ ms\)$/;
+  /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not found; polls \d+; first ready \d+ ms; port at \d+ ms\)$/;
 
 it.live.each(
   (
     [
       ["fallback", "agent not applied"],
       ["other-fallback", "agent not applied"],
-      ["no-id", noMatchingConversation],
-      ["wrong-id", noMatchingConversation],
+      [
+        "no-request",
+        /^Orchestration agent check: no evidence \(log: no request line; lines 4; parsed 3; requests 0; conversation lines 1; port: seen; metadata: not called; polls \d+; port at \d+ ms\)$/,
+      ],
+      ["no-id", noConversationLine],
+      [
+        "wrong-id",
+        /^Orchestration agent check: no evidence \(log: no matching conversation; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not called; polls \d+; port at \d+ ms\)$/,
+      ],
       [
         "two-ids",
-        /^Orchestration agent check: no evidence \(log: 2 conversation lines; port: seen; metadata: not called; polls 1; port at \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: 2 conversation lines; lines 5; parsed 5; requests 1; conversation lines 2; port: seen; metadata: not called; polls 1; port at \d+ ms\)$/,
       ],
-      ["late", noMatchingConversation],
+      ["late", noConversationLine],
       ["no-file", "evidence unreadable"],
       ["unreadable", "evidence unreadable"],
       ["version", "agy version 1.5.30 not checked"],
@@ -977,17 +984,21 @@ it.live.each(
       ].map((mode) => [mode, "evidence unreadable"] as const),
       [
         "no-port",
-        /^Orchestration agent check: no evidence \(log: ready; port: none; metadata: not called; polls \d+; first ready \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: ready; lines 3; parsed 3; requests 1; conversation lines 1; port: none; metadata: not called; polls \d+; first ready \d+ ms\)$/,
+      ],
+      [
+        "connection-error",
+        /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: connection error; polls \d+; first ready \d+ ms; port at \d+ ms\)$/,
       ],
       ["404", metadataNotFound],
       ["delayed-not-found", metadataNotFound],
       [
         "no-agent-fields",
-        /^Orchestration agent check: no evidence \(log: ready; port: seen; metadata: no agent fields; polls \d+; first ready \d+ ms; port at \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: no agent fields; polls \d+; first ready \d+ ms; port at \d+ ms\)$/,
       ],
       [
         "hang",
-        /^Orchestration agent check: no evidence \(log: ready; port: seen; metadata: aborted; polls 0; first ready \d+ ms; port at \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: aborted; polls 0; first ready \d+ ms; port at \d+ ms\)$/,
       ],
     ] as const
   ).map(([mode, detail]) => ({ mode, detail })),
