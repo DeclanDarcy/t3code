@@ -178,6 +178,9 @@ function metadata(
   });
 }
 
+// Capped stepped backoff cuts early-readiness overshoot while keeping the 5 s ceiling and K2 re-reads.
+const pollDelays = [10, 10, 15, 15, 15, 25, 40, 60, 100] as const;
+
 export async function verify(
   file: string,
   profile: string,
@@ -186,11 +189,13 @@ export async function verify(
   cancel: AbortSignal,
 ) {
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(5000)]);
+  let poll = 0;
   try {
     while (!signal.aborted) {
       const { ready, port } = await evidence(file, request, signal);
       if (ready && port && (await metadata(port, request.sessionId, profile, spec, signal))) return;
-      await NodeTimersPromises.setTimeout(100, undefined, { signal });
+      const delay = pollDelays[Math.min(poll++, pollDelays.length - 1)]!;
+      await NodeTimersPromises.setTimeout(delay, undefined, { signal });
     }
   } catch (error) {
     if (!signal.aborted) throw isRefusal(error) ? error : unreadable();

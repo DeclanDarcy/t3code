@@ -163,11 +163,15 @@ export const instance = Effect.fn("OrchestrationBridge.neonInstance")(function* 
     const spec = yield* classify(thread);
     const check = (role: AgentSpec, roots: readonly string[]) =>
       checked(() => checkLaunch(profile, input.cwd, roots, thread!, role));
+    let initial:
+      | { readonly roots: ReadonlySet<string>; readonly append: string | undefined }
+      | undefined;
     if (spec) {
-      yield* check(spec, [...(input.additionalDirectories ?? []), ...(input.extraRoots ?? [])]);
+      const roots = [...(input.additionalDirectories ?? []), ...(input.extraRoots ?? [])];
+      initial = { roots: new Set(roots), append: yield* check(spec, roots) };
       yield* checked(() => prepareLog(log));
     }
-    return { spec, profile, thread, log, check, classify, classifyFork, supportsAppend };
+    return { spec, profile, thread, log, check, classify, classifyFork, supportsAppend, initial };
   });
   return {
     spawn,
@@ -356,7 +360,14 @@ export function guardClient(options: object) {
       id: (request: P, result: R) => string,
     ) =>
       Effect.fn("OrchestrationBridge.open")(function* (request: P) {
-        const append = yield* check(spec, request.additionalDirectories ?? []);
+        const roots = request.additionalDirectories ?? [];
+        // Reuse the pre-spawn check once within this activation; clear before RPC so retries recheck.
+        const prechecked = current.initial;
+        current.initial = undefined;
+        const append =
+          prechecked !== undefined && roots.every((root) => prechecked.roots.has(root))
+            ? prechecked.append
+            : yield* check(spec, roots);
         const { _meta: _ignored, ...payload } = request;
         const sessionRequest =
           append === undefined

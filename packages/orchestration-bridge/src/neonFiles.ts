@@ -57,12 +57,12 @@ const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOEN
 export async function writeAgent(profile: string, spec: AgentSpec) {
   const file = agentFile(profile, spec.slug);
   const expected = Buffer.from(agentBytes(spec));
-  const temp = file + "." + NodeCrypto.randomUUID() + ".tmp";
   try {
     const current = await NodeFSP.lstat(file).catch((error) => {
       if (!missing(error)) throw error;
     });
     if (current?.isFile() && expected.equals(await NodeFSP.readFile(file))) return;
+    const temp = file + "." + NodeCrypto.randomUUID() + ".tmp";
     await NodeFSP.mkdir(NodePath.dirname(file), { recursive: true });
     await NodeFSP.writeFile(temp, expected, { flag: "wx" });
     try {
@@ -87,8 +87,9 @@ const profileEntries = [
   "antigravity-cli/skills",
 ];
 
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 function decode(bytes: Buffer) {
-  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  return utf8.decode(bytes);
 }
 
 class Findings {
@@ -126,30 +127,34 @@ class Findings {
   }
 }
 
-async function profileFindings(profile: string) {
-  const findings = new Findings(profile, "profile");
-  for (const name of profileEntries) await findings.forbid(name);
+async function checkMcpConfig(profile: string, findings: Findings) {
   const relative = "config/mcp_config.json";
   const file = NodePath.join(profile, relative);
   try {
-    await NodeFSP.mkdir(NodePath.dirname(file), { recursive: true });
-    // Publish complete bytes without replacing a file created by another profile user.
-    const temp = file + "." + NodeCrypto.randomUUID() + ".tmp";
-    if (
-      !(await NodeFSP.lstat(file).catch((error) => {
-        if (!missing(error)) throw error;
-      }))
-    ) {
-      await NodeFSP.writeFile(temp, emptyMcp, { flag: "wx" });
-      try {
-        await NodeFSP.link(temp, file);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      } finally {
-        await NodeFSP.unlink(temp);
+    let bytes: Buffer;
+    try {
+      bytes = await NodeFSP.readFile(file);
+    } catch (error) {
+      if (!missing(error)) throw error;
+      await NodeFSP.mkdir(NodePath.dirname(file), { recursive: true });
+      // Publish complete bytes without replacing a file created by another profile user.
+      if (
+        !(await NodeFSP.lstat(file).catch((statError) => {
+          if (!missing(statError)) throw statError;
+        }))
+      ) {
+        const temp = file + "." + NodeCrypto.randomUUID() + ".tmp";
+        await NodeFSP.writeFile(temp, emptyMcp, { flag: "wx" });
+        try {
+          await NodeFSP.link(temp, file);
+        } catch (linkError) {
+          if ((linkError as NodeJS.ErrnoException).code !== "EEXIST") throw linkError;
+        } finally {
+          await NodeFSP.unlink(temp);
+        }
       }
+      bytes = await NodeFSP.readFile(file);
     }
-    const bytes = await NodeFSP.readFile(file);
     try {
       const value: unknown = JSON.parse(decode(bytes));
       if (JSON.stringify(value) !== '{"mcpServers":{}}') findings.add(relative, "not empty");
@@ -159,6 +164,14 @@ async function profileFindings(profile: string) {
   } catch {
     findings.add(relative, "unreadable");
   }
+}
+
+async function profileFindings(profile: string) {
+  const findings = new Findings(profile, "profile");
+  await Promise.all([
+    ...profileEntries.map((name) => findings.forbid(name)),
+    checkMcpConfig(profile, findings),
+  ]);
   return findings.items;
 }
 
@@ -190,21 +203,24 @@ function ruleStatus(text: string) {
 }
 
 async function inspectRules(findings: Findings, folder: string) {
-  for (const entry of await findings.list(folder)) {
-    const relative = folder + "/" + entry.name;
-    if (entry.isDirectory()) await inspectRules(findings, relative);
-    else if (entry.isSymbolicLink()) findings.add(relative, "unreadable");
-    else if (/\.md$/i.test(entry.name)) {
-      try {
-        const status = ruleStatus(
-          decode(await NodeFSP.readFile(NodePath.join(findings.root, relative))),
-        );
-        if (status !== "ok") findings.add(relative, status === "trigger" ? undefined : status);
-      } catch {
-        findings.add(relative, "unreadable");
+  const entries = await findings.list(folder);
+  await Promise.all(
+    entries.map(async (entry) => {
+      const relative = folder + "/" + entry.name;
+      if (entry.isDirectory()) await inspectRules(findings, relative);
+      else if (entry.isSymbolicLink()) findings.add(relative, "unreadable");
+      else if (/\.md$/i.test(entry.name)) {
+        try {
+          const status = ruleStatus(
+            decode(await NodeFSP.readFile(NodePath.join(findings.root, relative))),
+          );
+          if (status !== "ok") findings.add(relative, status === "trigger" ? undefined : status);
+        } catch {
+          findings.add(relative, "unreadable");
+        }
       }
-    }
-  }
+    }),
+  );
 }
 
 export function linkReason(stat: { isSymbolicLink: () => boolean }) {
@@ -226,19 +242,22 @@ async function checkHook(findings: Findings, spec: AgentSpec) {
 
 async function inspectRoot(root: string, scope: string, spec: AgentSpec) {
   const findings = new Findings(root, scope);
-  for (const name of ["AGENTS.md", "GEMINI.md", ".gemini/skills"]) await findings.forbid(name);
-  for (const folder of [".agents", ".agent", "_agents"]) {
+  const inspectFolder = async (folder: string) => {
     const own = scope === "cwd" && folder === ".agents";
     const stat = await findings.inspect(folder);
     if (!stat) {
       if (own && stat === undefined) findings.add(".agents/hooks.json", "missing");
-      continue;
+      return;
     }
     if (own && stat.isSymbolicLink()) {
       findings.add(folder, "link");
-      continue;
+      return;
     }
-    const entries = await findings.list(folder);
+    const [entries] = await Promise.all([
+      findings.list(folder),
+      own ? checkHook(findings, spec) : Promise.resolve(),
+    ]);
+    const subchecks: Promise<void>[] = [];
     for (const entry of entries) {
       const name = entry.name.toLowerCase();
       if (
@@ -248,15 +267,23 @@ async function inspectRoot(root: string, scope: string, spec: AgentSpec) {
         findings.add(folder + "/" + entry.name);
       }
       if (name === "agents") {
-        for (const file of await findings.list(folder + "/agents")) {
-          if (!file.isDirectory() && /^orchestration-.*\.md$/i.test(file.name))
-            findings.add(folder + "/agents/" + file.name);
-        }
+        subchecks.push(
+          findings.list(folder + "/agents").then((files) => {
+            for (const file of files) {
+              if (!file.isDirectory() && /^orchestration-.*\.md$/i.test(file.name))
+                findings.add(folder + "/agents/" + file.name);
+            }
+          }),
+        );
       }
-      if (name === "rules") await inspectRules(findings, folder + "/rules");
+      if (name === "rules") subchecks.push(inspectRules(findings, folder + "/rules"));
     }
-    if (own) await checkHook(findings, spec);
-  }
+    if (subchecks.length) await Promise.all(subchecks);
+  };
+  await Promise.all([
+    ...["AGENTS.md", "GEMINI.md", ".gemini/skills"].map((name) => findings.forbid(name)),
+    ...[".agents", ".agent", "_agents"].map(inspectFolder),
+  ]);
   return findings;
 }
 
@@ -289,30 +316,39 @@ export async function checkLaunch(
   spec: AgentSpec,
 ) {
   await writeAgent(profile, spec);
-  const findings = await inspectRoot(cwd, "cwd", spec);
-  for (const [i, root] of extraRoots.entries()) {
-    findings.items.push(...(await inspectRoot(root, "extra" + (i + 1), spec)).items);
-  }
-  findings.items.push(...(await profileFindings(profile)));
   const session = NodePath.join(
     spec.laneHook.stateRoot,
     NodeCrypto.createHash("sha256").update(threadId).digest("hex") + ".json",
   );
-  for (const [name, file] of [
-    ["laneHook.exe", spec.laneHook.exe],
-    ["session file", session],
-  ] as const) {
-    if (
-      !(await NodeFSP.stat(file).then(
-        (s) => s.isFile(),
-        () => false,
-      ))
-    )
-      findings.items.push(name + " (missing)");
-  }
-  const append = await prefix(findings);
-  if (findings.items.length) refuse("refused: " + sorted(findings.items));
-  return append;
+  const prefixFindings = new Findings(cwd, "cwd");
+  const checkFile = (name: string, file: string) =>
+    NodeFSP.stat(file).then(
+      (s) => (s.isFile() ? undefined : name + " (missing)"),
+      () => name + " (missing)",
+    );
+  const [cwdFindings, extraFindings, profileItems, exeMissing, sessionMissing, prefixResult] =
+    await Promise.all([
+      inspectRoot(cwd, "cwd", spec),
+      Promise.all(extraRoots.map((root, i) => inspectRoot(root, "extra" + (i + 1), spec))),
+      profileFindings(profile),
+      checkFile("laneHook.exe", spec.laneHook.exe),
+      checkFile("session file", session),
+      prefix(prefixFindings).then(
+        (append) => ({ ok: true as const, append }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+    ]);
+  if (!prefixResult.ok) throw prefixResult.error;
+  const items = [
+    ...cwdFindings.items,
+    ...extraFindings.flatMap((f) => f.items),
+    ...profileItems,
+    ...(exeMissing ? [exeMissing] : []),
+    ...(sessionMissing ? [sessionMissing] : []),
+    ...prefixFindings.items,
+  ];
+  if (items.length) refuse("refused: " + sorted(items));
+  return prefixResult.append;
 }
 
 export async function prepareLog(file: string) {
