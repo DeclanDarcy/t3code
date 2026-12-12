@@ -802,3 +802,24 @@ RB21, from `e6fd3a9e0c`; implementation and tests `e00e1423cca332bb23b6d2be5b552
 - EK4: clean diff checks and no protected changes against both `e6fd3a9e0c` and `85d1c9f4e3`, exit 0. Inventory unchanged, 47/47 marker positions across 11 files, 0 differences. EK5: empty porcelain after implementation, exit 0; repeated after hand-in.
 
 B3B-NF-FIX5-R1-DONE e00e1423cca332bb23b6d2be5b55268ae6d82205
+
+### Fix round 2
+
+RB22, from `12215ee454`; implementation and tests `5f2dda8e99c6077327a3575f5c2289b6a36a7cbd`.
+
+**K1.** When a metadata retry is interrupted, `verify` keeps the last completed outcome (`connection error`, `not found` or `no agent fields`) and inserts `; aborted in flight` immediately after `polls <p>`. Without any completed metadata call the message remains `metadata: aborted` without that suffix, even if log-only polls completed. The interrupted call is not counted. No change to the decision, check order, 100 ms interval or 5 s window.
+
+**K2.** The new TF7 row `not-found-then-hang` returns HTTP 404 once, then leaves the retry open until the deadline. Its required message is `Orchestration agent check: no evidence (log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not found; polls [1-9]\d*; aborted in flight; first ready \d+ ms; port at \d+ ms)`.
+
+- Full-window retry rows now require positive poll counts. `two-ids` and `hang` still require exactly 1 and 0 respectively.
+- Only `connection-error`, `404`, `delayed-not-found` and `no-agent-fields` allow the suffix to vary: the deadline can fall between calls or during a retry. `delayed-not-found` parses both millisecond values and requires `first ready > port at`. All 12 rows check the full message, zero prompts and no private response marker in fixture events.
+
+**Verification.** Same isolated setup and commands as NF-fix5, reusing the offline install, with `r2-` logs and reports under `D:\orch-dev\tmp\nff5\logs`. Synthetic inputs only.
+
+- `vp test run packages/orchestration-bridge/src`: 18/18 passed in 6 files, exit 0. Vitest reported a 10 s close timeout after the tests completed; the runner exited and no direct child remained.
+- `vp test run apps/server/src/provider/Drivers/Neon.test.ts`: 104/104 passed in 1 file, including 42 TF7 cases and all 12 diagnostic rows, exit 0.
+- `node <tmp>\r2-probe.mjs`: 4/4 passed, exit 0. With two different completed outcomes followed by cancellation during request three, the last outcome was retained with `polls 2; aborted in flight` for all three failure kinds. A subsequent duplicate-conversation refusal after a 404 had no abort suffix.
+- Both filtered typechecks exited 0. Lint: 1,721 files, 10 warnings outside the changed files, 0 errors, exit 0. Format: 3 files, exit 0.
+- EK4: clean diff checks and no protected changes against both `12215ee454` and `85d1c9f4e3`, exit 0. Inventory unchanged, 47/47 marker positions across 11 files, 0 differences. EK5: empty porcelain after implementation, exit 0; repeated after hand-in.
+
+B3B-NF-FIX5-R2-DONE 5f2dda8e99c6077327a3575f5c2289b6a36a7cbd
