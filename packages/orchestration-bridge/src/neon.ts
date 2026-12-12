@@ -10,10 +10,13 @@ import {
 } from "@t3tools/contracts";
 import { AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import type { AcpClient } from "../../effect-acp/src/client.ts";
 import { AcpRequestError, type AcpError } from "../../effect-acp/src/errors.ts";
+import { AcpOutgoingQueued } from "../../effect-acp/src/protocol.ts";
 import { ORCHESTRATION_POLICY_ENV } from "./constants.ts";
 import { agentError, verify } from "./neonEvidence.ts";
 import { isRefusal, Refusal, reason } from "./refusal.ts";
@@ -323,6 +326,10 @@ export const forkGuard = Effect.fn("OrchestrationBridge.forkGuard")(function* (
 
 type Client = AcpClient["Service"];
 type Agent = Client["agent"];
+type SessionCheck =
+  | { state: "pending"; request: Parameters<typeof verify>[3] }
+  | { state: "verifying"; decision: Deferred.Deferred<void, AcpError> }
+  | { state: "refused"; error: AcpRequestError };
 
 export function guardClient(options: object) {
   return (client: Client): Client => {
@@ -331,6 +338,10 @@ export function guardClient(options: object) {
     const { spec, log, profile, check } = current;
     const agent = client.agent;
     let sequence = 0;
+    // Passed sessions need no entry. A refusal survives subsequent activations of the same id.
+    const sessions = new Map<string, SessionCheck>();
+    const verifySession = (request: Parameters<typeof verify>[3]) =>
+      checked((signal) => verify(log, profile, spec, request, signal));
     const initialize: Agent["initialize"] = (input) =>
       agent.initialize(input).pipe(
         Effect.tap((result) => {
@@ -364,22 +375,69 @@ export function guardClient(options: object) {
             : { ...payload, _meta: { antigravity: { systemPrompt: { append } } } };
         const ordinal = ++sequence;
         const response = yield* send(sessionRequest as P);
-        yield* checked((signal) =>
-          verify(
-            log,
-            profile,
-            spec,
-            { method, sequence: ordinal, sessionId: id(request, response) },
-            signal,
-          ),
-        );
+        const sessionId = id(request, response);
+        const segment = { method, sequence: ordinal, sessionId };
+        if (method === "new") {
+          if (!sessions.has(sessionId))
+            sessions.set(sessionId, { state: "pending", request: segment });
+        } else {
+          yield* verifySession(segment);
+          if (sessions.get(sessionId)?.state === "pending") sessions.delete(sessionId);
+        }
         return response;
       });
+    const prompt: Agent["prompt"] = (input) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const { sessionId } = input;
+          const outgoing = yield* AcpOutgoingQueued;
+          const session = sessions.get(sessionId);
+          if (!session) return yield* restore(agent.prompt(input));
+          if (session.state === "refused") return yield* session.error;
+          if (session.state === "verifying") {
+            yield* restore(Deferred.await(session.decision));
+            return yield* restore(agent.prompt(input));
+          }
+
+          const queued = outgoing ?? Deferred.makeUnsafe<void>();
+          const decision = Deferred.makeUnsafe<void, AcpError>();
+          sessions.set(sessionId, { state: "verifying", decision });
+          const inspect = Deferred.await(queued).pipe(
+            Effect.andThen(verifySession(session.request)),
+            Effect.onExit((exit) =>
+              Effect.gen(function* () {
+                if (Exit.isSuccess(exit)) {
+                  sessions.delete(sessionId);
+                } else {
+                  const refusal = Exit.findErrorOption(exit);
+                  if (Option.isNone(refusal)) return;
+                  sessions.set(sessionId, { state: "refused", error: refusal.value });
+                  yield* agent.cancel({ sessionId }).pipe(Effect.ignore);
+                }
+                yield* Deferred.done(decision, exit);
+              }),
+            ),
+          );
+          // Hold even a fast reply, but abort the check if the transport dies.
+          const send = agent.prompt(input).pipe(Effect.provideService(AcpOutgoingQueued, queued));
+          const [response] = yield* restore(Effect.all([send, inspect], { concurrency: 2 })).pipe(
+            Effect.onError((cause) =>
+              Effect.suspend(() => {
+                if (sessions.get(sessionId)?.state !== "verifying") return Effect.void;
+                sessions.set(sessionId, session);
+                return Deferred.failCause(decision, cause);
+              }),
+            ),
+          );
+          return response;
+        }),
+      );
     return {
       ...client,
       agent: {
         ...agent,
         initialize,
+        prompt,
         createSession: open("new", agent.createSession, (_, result) => result.sessionId),
         loadSession: open("load", agent.loadSession, (input) => input.sessionId),
         resumeSession: open("resume", agent.resumeSession, (input) => input.sessionId),

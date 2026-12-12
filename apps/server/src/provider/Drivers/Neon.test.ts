@@ -38,6 +38,7 @@ import * as Context from "effect/Context";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import { FetchHttpClient, HttpBody, HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -130,6 +131,8 @@ const installed = Layer.mock(Installation.AntigravityInstallation)({
     }),
 });
 type Event = {
+  port?: number;
+  sessionId?: string;
   args?: string[];
   thread?: string | null;
   cwd?: string;
@@ -220,6 +223,19 @@ const paths = Effect.fn("test.neonPaths")(function* (policy = "normal") {
     spawns: () => events().filter((e) => e.args),
     opens: () => events().filter((e) => /^session\/(new|resume|load|fork)$/.test(e.method ?? "")),
     prompts: () => events().filter((e) => e.method === "session/prompt"),
+    cancels: () => events().filter((e) => e.method === "session/cancel"),
+    fixtureRequest: (path: string, conversationId?: string) =>
+      Effect.gen(function* () {
+        const port = events().find((event) => event.port)?.port;
+        const response = yield* HttpClient.post(`http://127.0.0.1:${port}/${path}`, {
+          headers: { "Connect-Protocol-Version": "1" },
+          body: HttpBody.jsonUnsafe({ conversationId }),
+        });
+        return yield* response.text;
+      }).pipe(
+        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        Effect.provide(FetchHttpClient.layer),
+      ),
   };
 });
 type Paths = Effect.Success<ReturnType<typeof paths>>;
@@ -441,7 +457,7 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
       const providerThread = yield* session.ensureThread(input);
       const turn = Effect.fn("test.neonTurn")(function* (
         target: OrchestrationV2ProviderThread = providerThread,
-        interrupt = false,
+        action?: "interrupt" | "steer",
       ) {
         yield* mcp.set({
           environmentId: EnvironmentId.make("local"),
@@ -460,7 +476,7 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
           sizeBytes: 8,
         });
         put(host.resolveAttachmentPath(attachment)!, "%PDF-1.7");
-        const sub = yield* session.subscribeEvents!;
+        let sub = yield* session.subscribeEvents!;
         const run = serial();
         yield* session.startTurn({
           ...input,
@@ -479,7 +495,7 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
             attachments: [attachment],
           },
         });
-        if (interrupt) {
+        if (action) {
           const started = yield* sub.events.pipe(
             Stream.filter(
               (e) => e.type === "turn_item.updated" && e.turnItem.type === "assistant_message",
@@ -487,38 +503,63 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
             Stream.runHead,
             Effect.map(Option.getOrThrow),
           );
-          const gone = yield* session.subscribeEvents!;
-          const cancelled = yield* session
-            .interruptTurn({
+          const providerTurnId =
+            started.type === "turn_item.updated"
+              ? started.turnItem.providerTurnId!
+              : expect.fail("missing assistant item");
+          if (action === "steer") {
+            yield* sub.close;
+            sub = yield* session.subscribeEvents!;
+            yield* session.steerTurn({
+              threadId,
+              runId: RunId.make("run-" + run),
               providerThread: target,
-              providerTurnId:
-                started.type === "turn_item.updated"
-                  ? started.turnItem.providerTurnId!
-                  : expect.fail("missing assistant item"),
-              requestRuntimeRestart: true,
-            })
-            .pipe(Effect.result);
-          if (cancelled._tag === "Failure")
-            expect(cancelled.failure).toMatchObject({
-              cause: { _tag: "AcpProcessExitedError", code: 0 },
+              providerTurnId,
+              message: {
+                messageId: MessageId.make("steer-" + run),
+                createdBy: "user",
+                creationSource: "web",
+                text: "Steer",
+                attachments: [],
+              },
             });
-          yield* gone.events.pipe(
-            Stream.filter(
-              (e) =>
-                e.type === "provider_session.updated" &&
-                e.providerSession.startupPhase === "launch",
-            ),
-            Stream.runHead,
-            Effect.map(Option.getOrThrow),
-          );
-          yield* gone.close;
-        } else {
-          yield* sub.events.pipe(
-            Stream.takeUntil((e) => e.type === "turn.terminal"),
-            Stream.runDrain,
-          );
+            expect(p.prompts()).toHaveLength(1);
+            yield* p.fixtureRequest("release-steer");
+          } else {
+            const gone = yield* session.subscribeEvents!;
+            const cancelled = yield* session
+              .interruptTurn({
+                providerThread: target,
+                providerTurnId,
+                requestRuntimeRestart: true,
+              })
+              .pipe(Effect.result);
+            if (cancelled._tag === "Failure")
+              expect(cancelled.failure).toMatchObject({
+                cause: { _tag: "AcpProcessExitedError", code: 0 },
+              });
+            yield* gone.events.pipe(
+              Stream.filter(
+                (e) =>
+                  e.type === "provider_session.updated" &&
+                  e.providerSession.startupPhase === "launch",
+              ),
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+            );
+            yield* gone.close;
+            yield* sub.close;
+            return;
+          }
         }
-        yield* sub.close;
+        const terminal = yield* sub.events.pipe(
+          Stream.filter((e) => e.type === "turn.terminal"),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+          Effect.ensuring(sub.close),
+        );
+        if (terminal.status === "failed") return yield* Effect.fail(terminal.failure.message);
+        expect(terminal.status).toBe("completed");
       });
       return { session, providerThread, turn, close: manager.close(providerSessionId) };
     });
@@ -957,7 +998,7 @@ it.live.each(
       ],
       [
         "two-ids",
-        /^Orchestration agent check: no evidence \(log: 2 conversation lines; lines 5; parsed 5; requests 1; conversation lines 2; port: seen; metadata: not called; polls 1; port at \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: 2 conversation lines; lines 5; parsed 5; requests 1; conversation lines 2; port: seen; metadata: not called; polls [1-9]\d*; port at \d+ ms\)$/,
       ],
       ["late", noConversationLine],
       ["no-file", "evidence unreadable"],
@@ -990,6 +1031,7 @@ it.live.each(
         /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: connection error; polls [1-9]\d*(?:; aborted in flight)?; first ready \d+ ms; port at \d+ ms\)$/,
       ],
       ["404", metadataNotFound],
+      ["fast-reply", "evidence unreadable"],
       ["delayed-not-found", metadataNotFound],
       [
         "no-agent-fields",
@@ -1001,7 +1043,7 @@ it.live.each(
       ],
       [
         "hang",
-        /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: aborted; polls 0; first ready \d+ ms; port at \d+ ms\)$/,
+        /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: aborted; polls \d+; first ready \d+ ms; port at \d+ ms\)$/,
       ],
     ] as const
   ).map(([mode, detail]) => ({ mode, detail })),
@@ -1010,18 +1052,96 @@ it.live.each(
     Effect.fnUntraced(function* (h) {
       const lane = yield* h.create();
       h.mode(mode);
-      const message = yield* rejected(
-        lane.open(),
-        typeof detail === "string" ? check + detail : detail,
-      );
-      if (mode === "delayed-not-found") {
+      const version = mode.includes("version");
+      const expected = typeof detail === "string" ? check + detail : detail;
+      const opened = version ? undefined : yield* lane.open();
+      const message = opened
+        ? yield* rejected(opened.turn(), expected)
+        : yield* rejected(lane.open(), expected);
+      if (opened) {
+        yield* rejected(opened.turn(), message);
+        expect(h.cancels()[0]?.sessionId).toBe(opened.providerThread.nativeThreadRef?.nativeId);
+        expect(
+          h
+            .events()
+            .filter((e) => e.method === "session/prompt" || e.method === "session/cancel")
+            .map((e) => e.method),
+        ).toEqual(["session/prompt", "session/cancel"]);
+      }
+      const requests = h.events().filter((e) => e.method === "metadata/request");
+      if (mode === "two-ids") expect(requests).toHaveLength(0);
+      if (mode === "hang") expect(requests).toHaveLength(1);
+      if (mode === "not-found-then-hang") expect(requests).toHaveLength(2);
+      if (mode === "delayed-not-found" || (mode === "hang" && !message.includes("polls 0;"))) {
         const times = /first ready (\d+) ms; port at (\d+) ms/.exec(message);
         expect(Number(times?.[1])).toBeGreaterThan(Number(times?.[2]));
       }
       expect(h.spawns()).toHaveLength(1);
-      expect(h.opens()).toHaveLength(mode.includes("version") ? 0 : 1);
-      expect(h.prompts()).toHaveLength(0);
+      expect(h.opens()).toHaveLength(version ? 0 : 1);
+      expect(h.prompts()).toHaveLength(version ? 0 : 1);
+      expect(h.cancels()).toHaveLength(version ? 0 : 1);
       expect(JSON.stringify(h.events())).not.toContain("NF_PRIVATE_RESPONSE_MARKER");
+    }),
+  ),
+);
+
+it.live("TF7: a lazy session is checked on its first turn only", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const lane = yield* h.create();
+      const { providerThread, turn } = yield* lane.open();
+      const args = h.spawns()[0]!.args!;
+      const log = args[args.indexOf("--log-file") + 1]!;
+      const id = providerThread.nativeThreadRef!.nativeId!;
+      expect(h.prompts()).toHaveLength(0);
+      expect(read(log)).not.toContain("Created conversation");
+      expect(
+        yield* h.fixtureRequest(
+          "exa.language_server_pb.LanguageServerService/GetConversationMetadata",
+          id,
+        ),
+      ).toBe('{"code":"not_found"}');
+      yield* turn();
+      expect(read(log)).toContain("Created conversation " + id);
+      expect(h.prompts()).toHaveLength(1);
+      h.mode("500");
+      yield* turn();
+      expect(h.prompts().map((e) => e.sessionId)).toEqual([id, id]);
+      expect(h.events().filter((e) => e.method === "metadata/request")).toHaveLength(1);
+      expect(h.cancels()).toHaveLength(0);
+      expect(h.opens()).toHaveLength(1);
+      expect(h.spawns()).toHaveLength(1);
+    }),
+  ),
+);
+
+it.live.each(["steer-refuse", "steer-pass"])("TF7: %s while metadata is held", (mode) =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const lane = yield* h.create();
+      h.mode(mode);
+      const { providerThread, turn } = yield* lane.open();
+      const prompt = turn(providerThread, "steer");
+      const refuse = mode === "steer-refuse";
+      if (refuse) yield* rejected(prompt, check + "evidence unreadable");
+      else yield* prompt;
+      expect(
+        h
+          .events()
+          .map((e) => e.method)
+          .filter(
+            (method) =>
+              method === "session/prompt" ||
+              method === "metadata/released" ||
+              method === "session/cancel",
+          ),
+      ).toEqual([
+        "session/prompt",
+        "metadata/released",
+        refuse ? "session/cancel" : "session/prompt",
+      ]);
+      expect(h.opens()).toHaveLength(1);
+      expect(h.spawns()).toHaveLength(1);
     }),
   ),
 );
@@ -1047,6 +1167,9 @@ it.live("TF7: transient metadata failures, ignored earlier fallback and raw retr
       const lane = yield* h.create();
       h.mode("retry");
       const first = yield* lane.open();
+      yield* first.turn();
+      expect(h.prompts()).toHaveLength(1);
+      expect(h.events().filter((e) => e.method === "metadata/request")).toHaveLength(5);
       yield* first.close;
       h.mode("auth-retry");
       const second = yield* lane.open("existing");
@@ -1065,7 +1188,8 @@ it.live("TF7: transient metadata failures, ignored earlier fallback and raw retr
           .map((e) => e.method),
       ).toEqual(["session/resume"]);
       expect(h.spawns()).toHaveLength(3);
-      expect(h.prompts()).toHaveLength(0);
+      expect(h.prompts()).toHaveLength(1);
+      expect(h.cancels()).toHaveLength(0);
     }),
   ),
 );
@@ -1088,7 +1212,7 @@ it.live.each(
       };
       if (kind === "restart") {
         h.mode("interrupt");
-        yield* turn(providerThread, true);
+        yield* turn(providerThread, "interrupt");
         h.mode("normal");
         expect(h.events().some((e) => e.method === "session/cancel")).toBe(true);
       }
@@ -1110,8 +1234,8 @@ it.live.each(
           case "resume":
             yield* session.resumeThread({ providerThread: target });
             break;
-          case "rollback":
-            yield* session.rollbackThread({
+          case "rollback": {
+            const snapshot = yield* session.rollbackThread({
               providerThread,
               target: {
                 type: "thread_start",
@@ -1120,18 +1244,22 @@ it.live.each(
               },
               providerThreadTurns: [],
             });
+            yield* turn(snapshot.providerThread);
             break;
+          }
           case "restart":
             yield* turn();
             break;
           case "new":
-          case "replace":
-            yield* session.ensureThread({
+          case "replace": {
+            const fresh = yield* session.ensureThread({
               ...lane.input,
               existingProviderThread: providerThread,
               forceNewNativeThread: true,
             });
+            yield* turn(fresh);
             break;
+          }
         }
       });
       if (dirty) yield* rejected(activate, forbidden("extra1:AGENTS.md"));
@@ -1156,70 +1284,79 @@ it.live.each(
             "orchestration-" + (i === 1 && kind === "replace" ? build : optimizer),
           ]),
       );
-      expect(h.prompts()).toHaveLength(
-        prior + (!dirty && (kind === "restart" || kind === "load") ? 1 : 0),
-      );
+      expect(h.prompts()).toHaveLength(prior + (!dirty && kind !== "resume" ? 1 : 0));
+      if (!dirty && kind !== "restart")
+        expect(h.events().filter((e) => e.method === "metadata/request")).toHaveLength(1);
     }),
   ),
 );
 
-it.live.each(["resume", "load", "rollback", "new", "restart-version", "restart-resume"] as const)(
-  "TF7 TF8: no retry after %s evidence refusal",
-  (kind) =>
-    scenario(
-      Effect.fnUntraced(function* (h) {
-        const lane = yield* h.create();
-        const { session, providerThread, turn } = yield* lane.open();
-        const other = {
-          ...providerThread,
-          nativeThreadRef: { driver, nativeId: "older", strength: "strong" as const },
-        };
-        const restart = kind.startsWith("restart");
-        if (restart) {
-          h.mode("interrupt");
-          yield* turn(providerThread, true);
-        }
-        const before = h.prompts().length;
-        h.mode(
-          kind === "restart-version"
-            ? "version"
-            : kind === "restart-resume"
-              ? "resume-fallback"
-              : "fallback",
-        );
-        const attempt = Effect.gen(function* () {
-          if (kind === "resume") yield* session.resumeThread({ providerThread: other });
-          else if (kind === "load") yield* session.readThreadSnapshot({ providerThread: other });
-          else if (kind === "rollback")
-            yield* session.rollbackThread({
-              providerThread,
-              target: {
-                type: "thread_start",
-                checkpointId: CheckpointId.make("cp"),
-                appRunOrdinal: 0,
-              },
-              providerThreadTurns: [],
-            });
-          else if (kind === "new")
-            yield* session.ensureThread({
-              ...lane.input,
-              existingProviderThread: providerThread,
-              forceNewNativeThread: true,
-            });
-          else yield* turn();
-        });
-        yield* rejected(
-          attempt,
-          check +
-            (kind === "restart-version" ? "agy version 1.5.30 not checked" : "agent not applied"),
-        );
-        expect(h.spawns()).toHaveLength(restart ? 2 : 1);
-        expect(h.opens()).toHaveLength(
-          kind === "restart-version" ? 1 : kind === "restart-resume" ? 3 : 2,
-        );
-        expect(h.prompts()).toHaveLength(before);
-      }),
-    ),
+it.live.each([
+  "resume",
+  "load",
+  "rollback",
+  "rollback-version",
+  "new",
+  "restart-version",
+  "restart-resume",
+] as const)("TF7 TF8: no retry after %s evidence refusal", (kind) =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const lane = yield* h.create();
+      const { session, providerThread, turn } = yield* lane.open();
+      const other = {
+        ...providerThread,
+        nativeThreadRef: { driver, nativeId: "older", strength: "strong" as const },
+      };
+      const restart = kind.startsWith("restart");
+      const version = kind.endsWith("-version");
+      const firstTurn = kind === "new" || kind === "rollback";
+      if (kind === "rollback-version") {
+        yield* lane.setTag(tag(optimizer), false);
+        yield* lane.setTag(tag(build));
+        put(lane.hook, hooks(build, h.exe, h.state));
+      }
+      if (restart) {
+        h.mode("interrupt");
+        yield* turn(providerThread, "interrupt");
+      }
+      const before = h.prompts().length;
+      const cancels = h.cancels().length;
+      h.mode(version ? "version" : kind === "restart-resume" ? "resume-fallback" : "fallback");
+      const attempt = Effect.gen(function* () {
+        if (kind === "resume") yield* session.resumeThread({ providerThread: other });
+        else if (kind === "load") yield* session.readThreadSnapshot({ providerThread: other });
+        else if (kind === "rollback" || kind === "rollback-version") {
+          const snapshot = yield* session.rollbackThread({
+            providerThread,
+            target: {
+              type: "thread_start",
+              checkpointId: CheckpointId.make("cp"),
+              appRunOrdinal: 0,
+            },
+            providerThreadTurns: [],
+          });
+          yield* turn(snapshot.providerThread);
+        } else if (kind === "new") {
+          const fresh = yield* session.ensureThread({
+            ...lane.input,
+            existingProviderThread: providerThread,
+            forceNewNativeThread: true,
+          });
+          yield* turn(fresh);
+        } else yield* turn();
+      });
+      yield* rejected(
+        attempt,
+        check + (version ? "agy version 1.5.30 not checked" : "agent not applied"),
+      );
+      expect(h.spawns()).toHaveLength(restart || version ? 2 : 1);
+      expect(h.opens()).toHaveLength(version ? 1 : kind === "restart-resume" ? 3 : 2);
+      expect(h.prompts()).toHaveLength(before + Number(firstTurn));
+      expect(h.cancels()).toHaveLength(cancels + Number(firstTurn));
+      expect(JSON.stringify(h.events())).not.toContain("NF_PRIVATE_RESPONSE_MARKER");
+    }),
+  ),
 );
 
 it.live("TF8: only the role overrides an inherited host thread id without MCP", () =>
@@ -1231,7 +1368,7 @@ it.live("TF8: only the role overrides an inherited host thread id without MCP", 
         const opened = yield* role.open();
         expect(h.spawns()[0]?.names).not.toContain("T3_ACP_MCP_ENDPOINT");
         h.mode("interrupt");
-        yield* opened.turn(opened.providerThread, true);
+        yield* opened.turn(opened.providerThread, "interrupt");
         h.mode("normal");
         yield* opened.turn();
         expect(h.spawns()[1]?.names).toContain("T3_ACP_MCP_ENDPOINT");
@@ -1252,7 +1389,7 @@ it.live("TF8: a conflicting thread environment refuses a role restart", () =>
       const lane = yield* h.create();
       const opened = yield* lane.open();
       h.mode("interrupt");
-      yield* opened.turn(opened.providerThread, true);
+      yield* opened.turn(opened.providerThread, "interrupt");
       h.mode("normal");
       const readSession = h.mcp.read;
       vi.spyOn(h.mcp, "read").mockImplementation((id) =>
@@ -1370,8 +1507,7 @@ function observeSession(h: Harness, load = "normal") {
               ),
             ),
           );
-          // Force a real guarded session/new in ensureThread, after openSession has succeeded.
-          if (load === "refuse") h.mode("fallback");
+          if (load === "refuse") put(NodePath.join(input.runtimePolicy.cwd!, "AGENTS.md"));
         }),
       ),
     ),
@@ -1426,10 +1562,10 @@ it.live("TF8: dispatch settles an ensureThread refusal without replay", () =>
       const trace = observeSession(h, "refuse");
       const lane = yield* h.create();
       yield* h.dispatch(lane.threadId);
-      expectRefusal(yield* h.settle(lane.threadId), check + "agent not applied");
+      expectRefusal(yield* h.settle(lane.threadId), forbidden("cwd:AGENTS.md"));
       expect(trace.calls).toEqual(["ensure"]);
       expect(h.spawns()).toHaveLength(1);
-      expect(h.opens().map((e) => e.method)).toEqual(["session/new", "session/new"]);
+      expect(h.opens().map((e) => e.method)).toEqual(["session/new"]);
       expect(h.prompts()).toHaveLength(0);
     }),
   ),
@@ -1730,23 +1866,25 @@ it.live("TF8: a refused side chat still refuses after switching provider instanc
   ),
 );
 
-it.live("TF7: dispatch settles the role's first run once, with the fixed error and no prompt", () =>
+it.live("TF7: dispatch settles both runs with the same refusal and only one prompt", () =>
   scenario(
     Effect.fnUntraced(function* (h) {
       const { threadId } = yield* h.create();
       h.mode("fallback");
       yield* h.dispatch(threadId);
-      yield* h.worker.drain();
-      const projection = yield* h.orchestrator.getThreadProjection(threadId);
+      const projection = yield* h.settle(threadId);
       expect(projection.runs.map((r) => r.status)).toEqual(["failed"]);
-      expect(
-        projection.turnItems
-          .filter((item) => item.type === "error")
-          .map((item) => item.failure.message),
-      ).toContain(check + "agent not applied");
+      expectRefusal(projection, check + "agent not applied");
+      h.mode("normal");
+      yield* h.dispatch(threadId, "Try again");
+      const second = yield* h.settle(threadId);
+      expect(second.runs.map((r) => r.status)).toEqual(["failed", "failed"]);
+      expectRefusal(second, check + "agent not applied");
       expect(h.spawns()).toHaveLength(1);
       expect(h.opens()).toHaveLength(1);
-      expect(h.prompts()).toHaveLength(0);
+      expect(h.prompts()).toHaveLength(1);
+      expect(h.cancels()).toHaveLength(1);
+      expect(JSON.stringify(h.events())).not.toContain("NF_PRIVATE_RESPONSE_MARKER");
     }),
   ),
 );

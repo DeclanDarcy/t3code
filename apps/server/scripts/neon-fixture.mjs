@@ -47,28 +47,55 @@ const configOptions = [
 ];
 const tools = ["read_file", "write_file", "edit_file"];
 if (agent === "orchestration-optimizer") tools.push("update_steps", "search_web");
-let attempts = 0;
+const sessions = new Map();
+const steer = Promise.withResolvers();
 const server = NodeHttp.createServer(async (req, res) => {
+  if (req.url === "/release-steer") {
+    steer.resolve();
+    res.end();
+    return;
+  }
   let text = "";
   for await (const chunk of req) text += chunk;
+  const sessionId = JSON.parse(text).conversationId;
+  const session = sessions.get(sessionId);
   if (
     req.method !== "POST" ||
     req.url !== "/exa.language_server_pb.LanguageServerService/GetConversationMetadata" ||
     req.headers["connect-protocol-version"] !== "1" ||
     req.headers.traceparent ||
-    JSON.parse(text).conversationId !== sessionId
+    !session
   ) {
     res.writeHead(400).end();
     return;
   }
+  if (!session.ready) {
+    res.writeHead(400).end('{"code":"not_found"}');
+    return;
+  }
   const scenario = mode();
-  attempts++;
+  const attempts = ++session.attempts;
+  record({ method: "metadata/request", sessionId });
+  if (scenario.startsWith("steer-")) {
+    ready(sessionId);
+    await steer.promise;
+    record({ method: "metadata/released" });
+  }
+  if (scenario === "steer-refuse" || scenario === "fast-reply") {
+    res.writeHead(500).end("{}");
+    return;
+  }
   if (scenario === "delayed-resume-fallback" && attempts === 1) {
     NodeFS.appendFileSync(log, line('Agent "' + agent + '" not found, falling back to default'));
     res.writeHead(404).end();
     return;
   }
-  if (scenario === "hang" || (scenario === "not-found-then-hang" && attempts > 1)) return;
+  if (
+    scenario === "hang" ||
+    scenario === "interrupt" ||
+    (scenario === "not-found-then-hang" && attempts > 1)
+  )
+    return;
   if (scenario === "delayed-not-found") {
     res.writeHead(400).end('{"code":"not_found"}');
     return;
@@ -145,16 +172,30 @@ const server = NodeHttp.createServer(async (req, res) => {
         };
   res.end(JSON.stringify({ metadata: { agentScript, sections: "NF_PRIVATE_RESPONSE_MARKER" } }));
 });
-let sessionId;
 let opens = 0;
 let port;
 if (log) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = server.address().port;
+  record({ port });
 }
 const line = (message) => "I1212 00:00:00.000000 123 session_handlers.go:33] " + message + "\r\n";
 const answer = (id, result, error) =>
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result, error }) + "\n");
+const ready = (sessionId) =>
+  process.stdout.write(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "ready" },
+        },
+      },
+    }) + "\n",
+  );
 const input = NodeReadline.createInterface({ input: process.stdin });
 for await (const raw of input) {
   const { id, method, params } = JSON.parse(raw);
@@ -163,6 +204,7 @@ for await (const raw of input) {
     method,
     _meta: params?._meta,
     additionalDirectories: params?.additionalDirectories,
+    sessionId: params?.sessionId,
     ...(method === "session/prompt" ? { prompt: params.prompt } : {}),
   });
   if (method === "initialize") {
@@ -194,7 +236,7 @@ for await (const raw of input) {
       authMethods: [{ id: "oauth-personal", name: "Fixture" }],
     });
   } else if (["session/new", "session/load", "session/resume", "session/fork"].includes(method)) {
-    sessionId =
+    const sessionId =
       method === "session/fork"
         ? NodeCrypto.randomUUID()
         : (params.sessionId ?? NodeCrypto.randomUUID());
@@ -220,15 +262,6 @@ for await (const raw of input) {
               (scenario === "other-fallback" ? "another" : agent) +
               '" not found, falling back to default',
           );
-        if (method === "session/new" && !retry && scenario !== "no-id") {
-          const created = line(
-            "Created conversation " + (scenario === "wrong-id" ? "different" : sessionId),
-          );
-          if (scenario === "late" || scenario === "delayed-not-found")
-            setTimeout(() => NodeFS.appendFileSync(log, created), scenario === "late" ? 5500 : 250);
-          else segment += created;
-          if (scenario === "two-ids") segment += created;
-        }
         NodeFS.appendFileSync(log, segment);
       }
     }
@@ -236,6 +269,7 @@ for await (const raw of input) {
       answer(id, undefined, { code: -32000, message: "Authentication required" });
       continue;
     }
+    sessions.set(sessionId, { ready: method !== "session/new", attempts: 0 });
     answer(id, {
       ...(method === "session/new" || method === "session/fork" ? { sessionId } : {}),
       configOptions,
@@ -245,25 +279,40 @@ for await (const raw of input) {
       },
     });
   } else if (method === "session/prompt") {
+    const { sessionId } = params;
+    const session = sessions.get(sessionId);
+    const first = !session.ready;
+    if (first) {
+      session.ready = true;
+      if (log && !["no-file", "unreadable", "no-id"].includes(scenario)) {
+        const created = line(
+          "Created conversation " + (scenario === "wrong-id" ? "different" : sessionId),
+        );
+        if (scenario === "late" || scenario === "delayed-not-found")
+          setTimeout(() => NodeFS.appendFileSync(log, created), scenario === "late" ? 5500 : 250);
+        else NodeFS.appendFileSync(log, scenario === "two-ids" ? created + created : created);
+      }
+    }
     if (scenario === "interrupt") {
-      process.stdout.write(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          method: "session/update",
-          params: {
-            sessionId,
-            update: {
-              sessionUpdate: "agent_message_chunk",
-              content: { type: "text", text: "ready" },
-            },
-          },
-        }) + "\n",
-      );
+      ready(sessionId);
       continue;
     }
+    if (first && log && !["normal", "retry", "auth-retry", "fast-reply"].includes(scenario)) {
+      session.held = id;
+      continue;
+    }
+    if (session.held !== undefined) {
+      answer(session.held, { stopReason: "end_turn" });
+      delete session.held;
+    }
     answer(id, { stopReason: "end_turn" });
-  } else if (method === "session/cancel" && scenario === "interrupt") {
-    process.exit(0);
+  } else if (method === "session/cancel") {
+    if (scenario === "interrupt") process.exit(0);
+    const session = sessions.get(params.sessionId);
+    if (session?.held !== undefined) {
+      answer(session.held, { stopReason: "cancelled" });
+      delete session.held;
+    }
   } else if (method === "session/set_config_option") answer(id, { configOptions });
   else if (id !== undefined) answer(id, {});
 }
