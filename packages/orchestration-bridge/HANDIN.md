@@ -773,3 +773,32 @@ NF-fix4's isolated environment with Node 26.14.0, `<tmp>` = `D:\orch-dev\tmp\nff
 - **EK5:** `git status --porcelain --untracked-files=all`: 0 entries, exit 0 after implementation; repeat after the hand-in commit.
 
 B3B-NF-FIX5-DONE ab7b20447e41977d25711e9d8c53526b3264bc6c
+
+### Fix round 1
+
+RB21, from `e6fd3a9e0c`; implementation and tests `e00e1423cca332bb23b6d2be5b55268ae6d82205`.
+
+**J1–J2.** After `log: <state>` and before `port:`, every refusal above now includes `lines <n>; parsed <m>; requests <r>; conversation lines <c>`. The integers come from the last completed file read, not a sum across polls. With no completed read all four are zero. They count all lines, those matching the log prefix, opening requests (new/load/resume/fork only), and all recognized conversation lines, including those outside a segment. `log: <k> conversation lines` still counts only the matching segment. No change to the decision, check order, 100 ms interval or 5 s window.
+
+**J3.** Exact TF7 counts for the four fields, in message order. All 11 rows check the full text, no prompt and no private response marker in fixture events.
+
+| Mode                                                                            | lines | parsed | requests | conversation lines |
+| ------------------------------------------------------------------------------- | ----: | -----: | -------: | -----------------: |
+| `no-request` (new)                                                              |     4 |      3 |        0 |                  1 |
+| `no-id`, `late`                                                                 |     3 |      3 |        1 |                  0 |
+| `wrong-id`                                                                      |     4 |      4 |        1 |                  1 |
+| `two-ids`                                                                       |     5 |      5 |        1 |                  2 |
+| `no-port`                                                                       |     3 |      3 |        1 |                  1 |
+| `connection-error` (new), `404`, `delayed-not-found`, `hang`, `no-agent-fields` |     4 |      4 |        1 |                  1 |
+
+- `no-request`: the request lacks the log prefix, leaving the conversation outside a segment. Expected: `Orchestration agent check: no evidence (log: no request line; lines 4; parsed 3; requests 0; conversation lines 1; port: seen; metadata: not called; polls \d+; port at \d+ ms)`.
+- `connection-error`: the fixture destroys each metadata socket. Expected: `Orchestration agent check: no evidence (log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: connection error; polls \d+; first ready \d+ ms; port at \d+ ms)`.
+
+**Verification.** Same isolated setup and commands as NF-fix5 above, reusing the offline install, with `r1-` log and report names under `D:\orch-dev\tmp\nff5\logs`. Only synthetic inputs.
+
+- `vp test run packages/orchestration-bridge/src`: 18/18 passed, 6 files, exit 0. `vp test run apps/server/src/provider/Drivers/Neon.test.ts`: 103/103 passed in 1 file, including 41 TF7 cases and all 11 rows above, exit 0.
+- `node <tmp>\r1-probe.mjs`: 2/2 passed, exit 0. Cancellation before reading gave 0/0/0/0. A file with all four opening methods, an orphan conversation and two conversations in the matching segment gave 12/10/4/4 and `log: 2 conversation lines`.
+- Both filtered typechecks exited 0. Lint: 1,721 files, 10 warnings outside the changed files, 0 errors, exit 0. Format: 3 files, exit 0.
+- EK4: clean diff checks and no protected changes against both `e6fd3a9e0c` and `85d1c9f4e3`, exit 0. Inventory unchanged, 47/47 marker positions across 11 files, 0 differences. EK5: empty porcelain after implementation, exit 0; repeated after hand-in.
+
+B3B-NF-FIX5-R1-DONE e00e1423cca332bb23b6d2be5b55268ae6d82205
