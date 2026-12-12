@@ -13402,7 +13402,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   yield* Neon.checkNativeFork(runtime, forkInput);
                   useProviderThreadIdentity(forkInput.sourceProviderThread);
                   yield* restartRuntimeAfterTeardownIfRequired(
-                    forkInput.sourceProviderThread.appThreadId,
+                    // orchestration-bridge seam
+                    Neon.forkActivationThread(
+                      runtime,
+                      forkInput.sourceProviderThread.appThreadId,
+                      forkInput.targetThreadId,
+                    ),
                   ).pipe(Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))));
                   if (!capabilities.threads.canForkThread) {
                     return yield* new ProviderAdapter.ProviderAdapterProtocolError({

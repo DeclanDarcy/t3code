@@ -3,6 +3,7 @@ import {
   ProviderSetupError,
   TextGenerationError,
   type ProviderInstanceId,
+  type ResolvedProviderInstanceEnvironment,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2Run,
@@ -26,14 +27,16 @@ import {
   type PolicyLoadState,
 } from "./policy.ts";
 
+type ThreadLookup = (id: ThreadId) => Effect.Effect<
+  {
+    readonly tags?: readonly string[] | undefined;
+    readonly deletedAt: unknown;
+  } | null,
+  { readonly _tag: string }
+>;
 type Projection = {
-  readonly getThreadShell: (id: ThreadId) => Effect.Effect<
-    {
-      readonly tags?: readonly string[] | undefined;
-      readonly deletedAt: unknown;
-    } | null,
-    { readonly _tag: string }
-  >;
+  readonly findThread: ThreadLookup;
+  readonly getThreadShell: ThreadLookup;
 };
 
 function rejection(error: unknown) {
@@ -96,25 +99,35 @@ const reasons = {
   unreadable_thread_tags: "thread lookup failed",
 };
 
-function makeClassifier(state: PolicyLoadState, lookup: Projection["getThreadShell"] | undefined) {
+function makeClassifier(
+  state: PolicyLoadState,
+  lookup: ThreadLookup | undefined,
+  purpose: "activation" | "fork",
+) {
   return Effect.fn("OrchestrationBridge.classify")(function* (id: string | null | undefined) {
     if (!id) return yield* launchFailure("thread not found");
     if (!lookup) return yield* launchFailure("thread lookup failed");
     const shell = yield* lookup(ThreadId.make(id)).pipe(
       Effect.catchCause(() => Effect.fail(launchFailure("thread lookup failed"))),
     );
-    if (!shell || shell.deletedAt !== null) return yield* launchFailure("thread not found");
+    if (!shell || (purpose === "activation" && shell.deletedAt !== null))
+      return yield* launchFailure("thread not found");
     const decision = evaluateThreadToolPolicy(state, shell.tags ?? []);
     if (decision.kind === "unmanaged") return undefined;
+    const spec =
+      decision.kind === "allowlist" && state._tag === "loaded"
+        ? state.agents?.get(decision.role)
+        : undefined;
+    // A fork can carry history from a tombstone. Only a Neon spec blocks it;
+    // activation errors belong to the thread actually opening Antigravity.
+    if (purpose === "fork" || spec) return spec;
     const slug = decision.role ?? "";
     const shown = roleSlug.test(slug) ? slug : "<invalid>";
     if (decision.kind === "deny_all")
       return yield* launchFailure(
         decision.reason === "unknown_role" ? "unknown role " + shown : reasons[decision.reason],
       );
-    const spec = state._tag === "loaded" ? state.agents?.get(slug) : undefined;
-    if (!spec) return yield* launchFailure("no Antigravity agent for role " + shown);
-    return spec;
+    return yield* launchFailure("no Antigravity agent for role " + shown);
   });
 }
 
@@ -132,7 +145,9 @@ export const instance = Effect.fn("OrchestrationBridge.neonInstance")(function* 
     }
   }
 
-  const classify = makeClassifier(state, Option.getOrUndefined(projection)?.getThreadShell);
+  const store = Option.getOrUndefined(projection);
+  const classify = makeClassifier(state, store?.getThreadShell, "activation");
+  const classifyFork = makeClassifier(state, store?.findThread, "fork");
 
   const spawn = Effect.fn("OrchestrationBridge.spawn")(function* (input: {
     readonly cwd: string;
@@ -152,7 +167,7 @@ export const instance = Effect.fn("OrchestrationBridge.neonInstance")(function* 
       yield* check(spec, [...(input.additionalDirectories ?? []), ...(input.extraRoots ?? [])]);
       yield* checked(() => prepareLog(log));
     }
-    return { spec, profile, thread, log, check, classify, supportsAppend };
+    return { spec, profile, thread, log, check, classify, classifyFork, supportsAppend };
   });
   return {
     spawn,
@@ -174,14 +189,28 @@ export function bind(current: Activation | undefined) {
 
 export const runtimeOptions = Effect.fn("OrchestrationBridge.runtimeOptions")(function* <
   S extends { readonly args: readonly string[]; readonly env?: NodeJS.ProcessEnv },
->(current: Activation | undefined, spawn: S) {
+>(
+  current: Activation | undefined,
+  spawn: S,
+  instanceEnvironment: ResolvedProviderInstanceEnvironment,
+  threadEnvironment: NodeJS.ProcessEnv | undefined,
+) {
   if (!current?.spec) return { ...bind(current), spawn };
+  const isThreadId = (name: string) => name.toUpperCase() === "T3CODE_THREAD_ID";
+  const conflicts = (value: string | undefined) => !!value && value !== current.thread;
+  if (
+    instanceEnvironment.some(
+      (variable) => isThreadId(variable.name) && conflicts(variable.value),
+    ) ||
+    (threadEnvironment &&
+      Object.keys(threadEnvironment).some(
+        (key) => isThreadId(key) && conflicts(threadEnvironment[key]),
+      ))
+  )
+    return yield* launchFailure("thread lookup failed");
   const env = { ...spawn.env };
   for (const key of Object.keys(env)) {
-    if (key.toUpperCase() !== "T3CODE_THREAD_ID") continue;
-    if (env[key] && env[key] !== current.thread)
-      return yield* launchFailure("thread lookup failed");
-    delete env[key];
+    if (isThreadId(key)) delete env[key];
   }
   env.T3CODE_THREAD_ID = current.thread;
   return {
@@ -245,14 +274,18 @@ export const checkNativeFork = Effect.fn("OrchestrationBridge.checkNativeFork")(
   const source = input.sourceProviderThread.appThreadId;
   const checked = (input as { [checkedFork]?: ForkPair })[checkedFork];
   if (checked?.sourceThreadId === source && checked.targetThreadId === input.targetThreadId) return;
-  yield* checkFork(current.classify, source, input.targetThreadId);
+  yield* checkFork(current.classifyFork, source, input.targetThreadId);
 });
 
+export function forkActivationThread(runtime: object, source: ThreadId | null, target: ThreadId) {
+  return binding(runtime) ? target : source;
+}
+
 export const forkGuard = Effect.fn("OrchestrationBridge.forkGuard")(function* (
-  lookup: Projection["getThreadShell"],
+  lookup: ThreadLookup,
 ) {
   const { state } = yield* policyContext;
-  const classify = makeClassifier(state, lookup);
+  const classify = makeClassifier(state, lookup, "fork");
   return Effect.fn("OrchestrationBridge.checkRunForks")(function* <E>(
     run: OrchestrationV2Run,
     transfers: readonly OrchestrationV2ContextTransfer[],

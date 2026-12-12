@@ -40,6 +40,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
@@ -60,6 +61,10 @@ import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import {
+  makeCapturingCodexAdapter,
+  type CapturedTurn,
+} from "../../orchestration-v2/testkit/CapturingCodexAdapter.ts";
 
 class Driver extends Context.Service<Driver, ProviderInstance>()(
   "t3/provider/Drivers/Neon.test/Driver",
@@ -83,8 +88,8 @@ const check = "Orchestration agent check: ";
 const build = "build-auditor";
 const optimizer = "optimizer";
 const instanceId = ProviderInstanceId.make("nf");
-const otherInstance = ProviderInstanceId.make("other");
 const modelSelection = { instanceId, model: "gemini-test" };
+const otherSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test" };
 const driver = ProviderDriverKind.make("antigravity");
 const idle: ProviderInstallState = {
   driver,
@@ -192,6 +197,12 @@ const paths = Effect.fn("test.neonPaths")(function* (policy = "normal") {
   const env: NodeJS.ProcessEnv = { ...process.env, USERPROFILE: home, HOME: home };
   delete env.ORCHESTRATION_BRIDGE_POLICY;
   if (policy !== "unset") env.ORCHESTRATION_BRIDGE_POLICY = policy.trim() ? policyFile : policy;
+  const otherTurns = yield* Ref.make<readonly CapturedTurn[]>([]);
+  const other = makeCapturingCodexAdapter(otherTurns, {
+    modelSelection: otherSelection,
+    response: "Fixture response",
+  });
+  const otherOpen = vi.fn(other.openSession);
   return {
     root,
     exe,
@@ -201,7 +212,9 @@ const paths = Effect.fn("test.neonPaths")(function* (policy = "normal") {
     home,
     env,
     conflict: policy === "conflict",
-    otherOpen: vi.fn(() => Effect.die("a refused cross-provider fork must not open a session")),
+    other: { ...other, openSession: otherOpen },
+    otherOpen,
+    otherTurns: Ref.get(otherTurns),
     events,
     mode: (name: string) => put(NodePath.join(root, "mode"), name),
     spawns: () => events().filter((e) => e.args),
@@ -284,15 +297,7 @@ function layers(p: Paths, failLookup: boolean) {
   const runtime = Replay.layerWithRegistry(
     { name: "neon" },
     Registry.layerFromAdaptersEffect(
-      Effect.map(Driver, (d) => [
-        d.orchestrationAdapter,
-        {
-          ...d.orchestrationAdapter,
-          instanceId: otherInstance,
-          driver: ProviderDriverKind.make("test"),
-          openSession: p.otherOpen,
-        },
-      ]),
+      Effect.map(Driver, (d) => [d.orchestrationAdapter, p.other]),
     ).pipe(Layer.provide(driverLayer)),
     { databaseLayer: db, runEffectWorker: false },
   );
@@ -317,6 +322,36 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
   let next = 0;
   const serial = () => String(++next);
   const command = () => CommandId.make("nf-" + serial());
+  const fork = Effect.fn("test.neonFork")(function* (sourceThreadId: ThreadId, sideChat = false) {
+    const targetThreadId = ThreadId.make("mcp:fork");
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: command(),
+      sourceThreadId,
+      targetThreadId,
+      sourcePoint: { type: "latest_stable" },
+      sideChat,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    put(NodePath.join(p.state, hash(targetThreadId) + ".json"), "{}");
+    return targetThreadId;
+  });
+  const setTags = Effect.fn("test.neonTags")(function* (
+    threadId: ThreadId,
+    names: readonly string[],
+    tagged: boolean,
+  ) {
+    for (const name of names) {
+      yield* orchestrator.dispatch({
+        type: "thread.tag.set",
+        commandId: command(),
+        threadId,
+        tag: name,
+        tagged,
+      });
+    }
+  });
   const dispatch = (threadId: ThreadId, text = "Hello", selection = modelSelection) =>
     orchestrator.dispatch({
       type: "message.dispatch",
@@ -504,6 +539,7 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
   return {
     ...p,
     profile,
+    mcp,
     agent,
     create,
     instance,
@@ -511,6 +547,8 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
     worker,
     orchestrator,
     command,
+    fork,
+    setTags,
     dispatch,
     settle,
   };
@@ -1141,6 +1179,56 @@ it.live.each(["resume", "load", "rollback", "new", "restart-version", "restart-r
     ),
 );
 
+it.live("TF8: only the role overrides an inherited host thread id without MCP", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("T3CODE_THREAD_ID", "mcp:conflict");
+    try {
+      yield* scenario(
+        Effect.fnUntraced(function* (h) {
+          const role = yield* h.create();
+          const opened = yield* role.open();
+          expect(h.spawns()[0]?.names).not.toContain("T3_ACP_MCP_ENDPOINT");
+          h.mode("interrupt");
+          yield* opened.turn(opened.providerThread, true);
+          h.mode("normal");
+          yield* opened.turn();
+          expect(h.spawns()[1]?.names).toContain("T3_ACP_MCP_ENDPOINT");
+          yield* (yield* h.create(null)).open();
+          expect(h.spawns().map((event) => event.thread)).toEqual([
+            role.threadId,
+            role.threadId,
+            "mcp:conflict",
+          ]);
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }),
+);
+
+it.live("TF8: a conflicting thread environment refuses a role restart", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const lane = yield* h.create();
+      const opened = yield* lane.open();
+      h.mode("interrupt");
+      yield* opened.turn(opened.providerThread, true);
+      h.mode("normal");
+      const readSession = h.mcp.read;
+      vi.spyOn(h.mcp, "read").mockImplementation((id) =>
+        Effect.map(
+          readSession(id),
+          (session) => session && { ...session, threadId: ThreadId.make("mcp:conflict") },
+        ),
+      );
+      yield* rejected(opened.turn(), launch + "thread lookup failed");
+      expect(h.spawns()).toHaveLength(1);
+      expect(h.prompts()).toHaveLength(1);
+    }),
+  ),
+);
+
 it.live("TF8: a conflicting hook thread id refuses only a role spawn", () =>
   scenario(
     Effect.fnUntraced(function* (h) {
@@ -1339,34 +1427,13 @@ it.live.each(
         yield* h.dispatch(source.threadId, "Visible parent history");
         const parent = yield* h.settle(source.threadId);
         expect(parent.runs[0]?.status).toBe("completed");
-        const target = ThreadId.make("mcp:fork");
-        yield* h.orchestrator.dispatch({
-          type: "thread.fork",
-          commandId: h.command(),
-          sourceThreadId: source.threadId,
-          targetThreadId: target,
-          sourcePoint: { type: "latest_stable" },
-          createdBy: "user",
-          creationSource: "web",
-        });
-        put(NodePath.join(h.state, hash(target) + ".json"), "{}");
+        const target = yield* h.fork(source.threadId);
         const tagTarget = (tagged: boolean) =>
-          Effect.gen(function* () {
-            for (const name of ["orchestration", tag(optimizer)]) {
-              yield* h.orchestrator.dispatch({
-                type: "thread.tag.set",
-                commandId: h.command(),
-                threadId: target,
-                tag: name,
-                tagged,
-              });
-            }
-          });
+          h.setTags(target, ["orchestration", tag(optimizer)], tagged);
         if (sourceRole !== targetRole) yield* tagTarget(targetRole);
         const busy = route === "dispatch" || route === "worker";
         if (route === "dispatch") yield* h.dispatch(source.threadId, "Newer parent message");
-        const selection =
-          route === "other" ? { ...modelSelection, instanceId: otherInstance } : modelSelection;
+        const selection = route === "other" ? otherSelection : modelSelection;
         yield* h.dispatch(target, "Fork prompt", selection);
         const planned = yield* h.orchestrator.getThreadProjection(target);
         if (targetRole) expect(planned.thread.tags).toContain(tag(optimizer));
@@ -1407,6 +1474,12 @@ it.live.each(
             expect(second.contextTransfers).toMatchObject([
               { status: "consumed", resolution: { strategy: "portable_context" } },
             ]);
+          if (route === "worker") {
+            yield* h.dispatch(target, "Third prompt");
+            const third = yield* h.settle(target);
+            expect(third.runs.map((r) => r.status)).toEqual(["failed", "failed", "failed"]);
+            expectRefusal(third, launch + "fork refused", true);
+          }
           expect(h.otherOpen).not.toHaveBeenCalled();
           expect(trace.calls).toEqual(busy ? ["ensure", "start", "start"] : ["ensure", "start"]);
           expect(trace.starts.map((turn) => turn.threadId)).not.toContain(target);
@@ -1437,11 +1510,161 @@ it.live.each(
           );
           expect(trace.calls.filter((call) => call === "ensure")).toHaveLength(2);
           expect(trace.calls).not.toContain("fork");
+          if (route === "worker") {
+            for (const prompt of ["Second prompt", "Third prompt"]) {
+              yield* h.dispatch(target, prompt);
+              expect((yield* h.settle(target)).runs.at(-1)?.status).toBe("completed");
+            }
+          }
         }
       }),
       row.policy,
     );
   },
+);
+
+it.live.each([
+  { role: null, policy: "normal" },
+  { role: null, policy: "unset" },
+  { role: optimizer, policy: "normal" },
+])(
+  "TF8: interrupted portable fork with deleted source role=$role policy=$policy",
+  ({ role, policy }) =>
+    scenario(
+      Effect.fnUntraced(function* (h) {
+        const trace = observeSession(h);
+        const source = yield* h.create(role);
+        yield* h.dispatch(source.threadId, "Visible parent history");
+        expect((yield* h.settle(source.threadId)).runs[0]?.status).toBe("completed");
+        const target = yield* h.fork(source.threadId);
+        if (role) yield* h.setTags(target, ["orchestration", tag(role)], false);
+        yield* h.dispatch(source.threadId, "Newer parent message");
+        yield* h.dispatch(target, "Fork prompt");
+        const planned = yield* h.orchestrator.getThreadProjection(target);
+        expect(planned.contextTransfers).toMatchObject([
+          { status: "consumed", resolution: { strategy: "portable_context" } },
+        ]);
+        yield* h.orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: h.command(),
+          threadId: target,
+          runId: planned.runs[0]!.id,
+        });
+        const first = yield* h.settle(target);
+        expect(first.runs[0]?.status).toBe("interrupted");
+        expect(first.contextHandoffs).toMatchObject([{ status: "ready" }]);
+        expect(first.contextHandoffs[0]?.delivery).toBeUndefined();
+        yield* h.settle(source.threadId);
+        yield* source.remove;
+        yield* h.worker.drain();
+        for (const prompt of ["Second prompt", "Third prompt"]) {
+          yield* h.dispatch(target, prompt);
+          const after = yield* h.settle(target);
+          if (role) expectRefusal(after, launch + "fork refused", true);
+          else {
+            expect(after.runs.at(-1)?.status).toBe("completed");
+            expect(
+              after.contextHandoffs.find((item) => item.id === first.contextHandoffs[0]!.id)
+                ?.delivery?.status,
+            ).toBe("inline");
+          }
+        }
+        const targetStarts = trace.starts.filter((turn) => turn.threadId === target);
+        expect(
+          targetStarts.map((turn) => turn.message.text.includes("Visible parent history")),
+        ).toEqual(role ? [] : [true, false]);
+      }),
+      policy,
+    ),
+);
+
+it.live.each([
+  { tags: [tag(optimizer)], policy: "unset", target: "codex" },
+  { tags: [tag("implementer")], policy: "normal", target: "codex" },
+  { tags: [tag("implementer")], policy: "normal", target: "antigravity" },
+  { tags: [], policy: "normal", target: "codex" },
+  { tags: [tag(optimizer), tag(build)], policy: "normal", target: "codex" },
+])(
+  "TF8: non-Neon source $tags with policy $policy forks to $target",
+  ({ tags, policy, target: provider }) =>
+    scenario(
+      Effect.fnUntraced(function* (h) {
+        const source = yield* h.create(null);
+        yield* h.dispatch(source.threadId, "Visible parent history");
+        expect((yield* h.settle(source.threadId)).runs[0]?.status).toBe("completed");
+        const sourceTags = ["orchestration", ...tags];
+        yield* h.setTags(source.threadId, sourceTags, true);
+        const target = yield* h.fork(source.threadId);
+        yield* h.setTags(target, sourceTags, false);
+        yield* h.dispatch(
+          target,
+          "Fork prompt",
+          provider === "codex" ? otherSelection : modelSelection,
+        );
+        const result = yield* h.settle(target);
+        expect(result.runs[0]?.status).toBe("completed");
+        if (provider === "codex") {
+          expect(h.otherOpen).toHaveBeenCalledTimes(1);
+          expect((yield* h.otherTurns)[0]?.text).toContain("Visible parent history");
+        } else {
+          expect(h.opens().map((event) => event.method)).toEqual([
+            "session/new",
+            "session/new",
+            "session/fork",
+          ]);
+        }
+      }),
+      policy,
+    ),
+);
+
+it.live("TF8: a Codex implementer can fork to an unmanaged Antigravity target", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const trace = observeSession(h);
+      const source = yield* h.create("implementer");
+      yield* h.dispatch(source.threadId, "Visible parent history", otherSelection);
+      const parent = yield* h.settle(source.threadId);
+      expect(parent.runs[0]).toMatchObject({
+        status: "completed",
+        providerInstanceId: otherSelection.instanceId,
+      });
+      const target = yield* h.fork(source.threadId);
+      yield* h.setTags(target, ["orchestration", tag("implementer")], false);
+      yield* h.dispatch(target, "Fork prompt");
+      const result = yield* h.settle(target);
+      expect(result.runs[0]).toMatchObject({ status: "completed", providerInstanceId: instanceId });
+      expect(trace.starts[0]?.message.text).toContain("Visible parent history");
+      expect(h.spawns()[0]?.args).not.toContain("--agent");
+    }),
+  ),
+);
+
+it.live("TF8: a refused side chat still refuses after switching provider instances", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const source = yield* h.create(optimizer);
+      yield* h.dispatch(source.threadId, "Visible parent history");
+      expect((yield* h.settle(source.threadId)).runs[0]?.status).toBe("completed");
+      const target = yield* h.fork(source.threadId, true);
+      yield* h.setTags(target, ["orchestration", tag(optimizer)], false);
+      yield* h.dispatch(source.threadId, "Newer parent message");
+      yield* h.dispatch(target, "Side prompt");
+      const first = yield* h.settle(target);
+      expectRefusal(first, launch + "fork refused", true);
+      expect(first.contextHandoffs.some((handoff) => handoff.strategy === "manual_context")).toBe(
+        true,
+      );
+      yield* h.settle(source.threadId);
+      yield* h.dispatch(target, "Second side prompt", otherSelection);
+      const after = yield* h.settle(target);
+      expect(after.runs[1]?.providerInstanceId).toBe(otherSelection.instanceId);
+      expect(after.runs[1]?.providerThreadId).not.toBe(first.runs[0]?.providerThreadId);
+      expectRefusal(after, launch + "fork refused", true);
+      expect(h.otherOpen).not.toHaveBeenCalled();
+      expect(h.spawns()).toHaveLength(1);
+    }),
+  ),
 );
 
 it.live("TF7: dispatch settles the role's first run once, with the fixed error and no prompt", () =>
