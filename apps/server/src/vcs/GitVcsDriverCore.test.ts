@@ -2339,6 +2339,56 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }).pipe(TestClock.withLive),
   );
 
+  it.effect.each(["owned", "replaced"] as const)(
+    "rechecks a Windows worktree lock after an incomplete sibling registration (%s)",
+    (lock) =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const target = path.join(cwd, "topic");
+        const admin = path.join(cwd, ".git", "worktrees", "topic");
+        const locked = path.join(admin, "locked");
+        let unlocks = 0;
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (!ChildProcess.isStandardCommand(command)) return yield* Effect.die("Expected git");
+            const args = command.args.map(String);
+            if (args.includes("--git-common-dir")) return makeSuccessfulHandle(".git\n");
+            if (args.includes("worktree") && args.includes("add")) {
+              if (args.includes("-h")) return makeSuccessfulHandle("--reason");
+              yield* fs.makeDirectory(admin, { recursive: true });
+              yield* fs.writeFileString(locked, args[args.indexOf("--reason") + 1]!);
+              yield* fs.writeFileString(path.join(admin, "gitdir"), path.join(target, ".git"));
+            }
+            if (args[0] === "worktree" && args[1] === "unlock") {
+              unlocks++;
+              if (unlocks === 1) {
+                if (lock === "replaced") yield* fs.writeFileString(locked, "user-kept");
+                return configFailure(
+                  "fatal: failed to read .git/worktrees/sibling/commondir: No error",
+                );
+              }
+              yield* fs.remove(locked);
+            }
+            return makeSuccessfulHandle("");
+          }).pipe(Effect.orDie),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        yield* driver.createWorktree({ cwd, path: target, refName: "main", newRefName: "topic" });
+        if (lock === "owned") {
+          assert.equal(unlocks, 2);
+          assert.isFalse(yield* fs.exists(locked));
+        } else {
+          assert.equal(unlocks, 1);
+          assert.equal(yield* fs.readFileString(locked), "user-kept");
+        }
+      }).pipe(TestClock.withLive),
+  );
+
   // regression: #26577 a timed-out git that outlives its timeout holds a process permit
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "kills a timed-out git command that ignores SIGTERM",

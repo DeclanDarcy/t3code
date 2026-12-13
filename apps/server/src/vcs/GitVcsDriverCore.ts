@@ -8679,20 +8679,37 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const commonDir = yield* resolveCommonDir;
     if (commonDir === null) return;
     for (const adminDir of yield* worktreeRegistrations(commonDir)) {
-      const locked = yield* fileSystem.readFileString(path.join(adminDir, "locked")).pipe(
-        Effect.catchIf(
-          (error) => error.reason._tag === "NotFound",
-          () => Effect.succeed(""),
-        ),
+      const operation = "GitVcsDriver.createWorktree.unlock";
+      const unlocked = yield* Effect.gen(function* () {
+        const locked = yield* fileSystem.readFileString(path.join(adminDir, "locked")).pipe(
+          Effect.catchIf(
+            (error) => error.reason._tag === "NotFound",
+            () => Effect.succeed(""),
+          ),
+        );
+        if (locked.replace(/\r?\n$/, "") !== reason) return null;
+        const registered = yield* registeredWorktreePath(adminDir);
+        const args = ["worktree", "unlock", "--", registered];
+        const result = yield* executeGitWithStableDiagnostics(operation, cwd, args, {
+          allowNonZeroExit: true,
+        });
+        return { registered, args, result };
+      }).pipe(
+        // Git enumerates siblings before unlocking. A concurrent add can still be writing
+        // its commondir. Recheck our lock reason on each attempt, not just the first.
+        Effect.repeat({
+          ...CONFIG_RETRY,
+          while: (attempt) =>
+            hostPlatform === "win32" &&
+            attempt?.result.exitCode === 128 &&
+            /failed to read .*[/\\]worktrees[/\\][^/\\\n]+[/\\]commondir:/.test(
+              attempt.result.stderr,
+            ),
+        }),
       );
-      if (locked.replace(/\r?\n$/, "") !== reason) continue;
-      const registered = yield* registeredWorktreePath(adminDir);
-      yield* runGit("GitVcsDriver.createWorktree.unlock", cwd, [
-        "worktree",
-        "unlock",
-        "--",
-        registered,
-      ]);
+      if (unlocked === null) continue;
+      const { registered, args, result } = unlocked;
+      if (result.exitCode !== 0) return yield* gitExitError({ operation, cwd, args }, result);
       if (remove) yield* removeWorktree({ cwd, path: registered, force: true });
     }
   });
