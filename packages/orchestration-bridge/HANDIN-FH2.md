@@ -143,7 +143,7 @@ a failure in checkout. The existing branch is not created a second time.
   only, :2314 registering sibling versus registering target, :2343 owned versus replaced lock; :7334 check
   all eight locks before rename; :7362 real retry clock.
 
-### Allowlisted invocations
+### Allowlisted invocations at bab5f179a3 (see Fix round 1 for changes)
 
 The list is by argv, not caller identity. Core call lines (including
 forwarded argument arrays; the operation strings do not authorize retry):
@@ -169,7 +169,8 @@ Other callers of the same argv gate (not separate allowlists):
   (diff-tree),458,460,474,629; `worktreeRemoval.ts` :210,218,223,270,276.
 - `GitManager.ts` :924,1172,2006,2304,2338,2369,2469,3294 (config
   --unset),3473,3493,3728,3744,3813,4053,4130,4214,4231,4292,4442;
-  `GitWorkflowService.ts` :310 (pass-through),330,346,380,429.
+  `GitWorkflowService.ts` :330,346,380,429. Its :310 calls the supplied
+  GitManager operation after ensureGit, not git.execute.
 - `storageCleanup.ts` :787,876,894,970,985,1013,1034,1054,1174,1214,
   1371,1384,1913,1931,1989,1999,2095,2318,2345 (only matching reads
   at multi-command sites); `PullRequestReviewGuideService.ts`
@@ -179,6 +180,12 @@ Other callers of the same argv gate (not separate allowlists):
   :611, `AzureDevOpsSourceControlProvider.ts` :113,
   `TanStackSourceSourceControlProvider.ts` :625, `BitbucketApi.ts` :926,
   `GitHubSourceControlProvider.ts` :900 (config read at :962).
+- Providers also pass git.execute by value for change-request templates:
+  `azureDevOpsChangeRequestTemplate.ts` :16,38,63 (AzureDevOpsSourceControlProvider:121),
+  `forgejoChangeRequestTemplate.ts` :19,44 (ForgejoSourceControlProvider:570),
+  `gitHubChangeRequestTemplate.ts` :75,173 (GitHubSourceControlProvider:1120),
+  and `gitLabChangeRequestTemplate.ts` :16,35 (GitLabSourceControlProvider:245).
+  These invoke ls-tree and cat-file blob. GitHub :143 uses grep, not allowlisted.
 
 Not included: branch creation/tracking/rename, config --add, remote
 mutations, fetch/push, checkout, or actual worktree add. Only the stock
@@ -438,3 +445,183 @@ Code at bab5f179a3. Only this hand-in changes afterward.
  packages/orchestration-bridge/HANDIN-FH2.md  | 440 +++++++++++++++++++++++++++
  3 files changed, 939 insertions(+), 108 deletions(-)
 ```
+
+## Fix round 1
+
+Base `81d03fccb6` on o-fork-fh2. Code `033c84b28c`. This section
+supersedes the original retry and unlock rules above. Line numbers here
+refer to the round-one code; the old call-site table retains its original
+revision.
+
+### Changes and witnesses
+
+- **F1** — `GitVcsDriverCore.ts:736,8732,8753,8766,8777`. Raw worktree
+  unlock no longer repeats. Only releaseWorktreeRegistration retries a
+  matching Windows 128 (config read or sibling commondir), under a single
+  initial attempt + ten retries spaced 50 ms. Every attempt rereads the
+  reason, checks ownership and resolves the backlink. The rollback unlock
+  in `worktreeCheckoutCache.ts:629` therefore has no retry, as at fork base.
+  `GitVcsDriverCore.test.ts:2327,2452,2499,2553` checks raw exclusion,
+  config failure followed by replacement (P4/W1), and retains both
+  commondir controls. A replacement remains user-kept; no second unlock.
+- **F2** — core :8732,8753 and callers :9273,9322,9343. A missing lock
+  is skipped. For another read error, a valid backlink to a different
+  physical worktree permits skipping that sibling, not our own or an
+  unidentifiable registration. Both prefixed and bare commondir errors
+  qualify. Test :2453,2477,2515,2549: bare path, PermissionDenied on the
+  first (sibling) registration (P6/W2), and an unreadable own lock.
+- **F3** — core :8783,9307,9348. After successful claim, exhaustion
+  logs the path and last stderr and preserves success. **No creation lock
+  after success except when unlock keeps failing throughout the bound.**
+  A user replacement lock is never ours to clear. Test :2496,2535,2556
+  alternates the two errors (P5): 11 attempts total, one unchanged claim,
+  lock still present, success and warning. Inspection failures are not
+  converted into exhausted unlocks.
+- **F4** — core :8703,8719,9186. Reject empty, NUL-containing or invalid
+  backlinks, require final component .git, and compare both the lexical
+  target and its nearest-existing-ancestor real path plus missing suffix.
+  Test :2373,2385,2411: zero bytes, malformed backlink and a real junction
+  above a missing directory, one add attempt each (P3-extra).
+- **F5** — core :716,738. Accept typed/local/default config reads,
+  including the implicit read in `storageCleanup.ts:883`, and both
+  --set-upstream-to forms including Git's -- separator (:8090,9854,10169).
+  No new retry for --no-track or unknown options. Tests :2280,2305,2327
+  cover five reads, two tracking writes and negative controls. W4's
+  `config --type=path --get core.attributesFile` recovers via the core's
+  allowNonZeroExit API. The same argv in `checkpointCaptureIndex.ts:151`
+  receives the separate VcsProcess executor (`GitVcsDriver.ts:809,1319`);
+  this is not a claim to change that route.
+- **F6** — core :1720,1914,1983. One exit-error construction now receives
+  the internal fallback detail on ordinary failure and exhaustion. Test
+  :2341 (P2) verifies the snapshot message after 11 failed enumerations.
+- **F7** — test :197,6122,6145,6156,6161. Live yield then assert zero
+  remaining starts before opening the gate. P7 was a scratch-only extra
+  queue offer immediately after the first six: pinned G1 passed, fixed G1
+  failed with one leftover instead of zero. Neither injected copy is in
+  the checkout. The non-space nested fixture runs the rootPath and commit
+  assertions on Windows; the trailing-space variant uses skipIf.
+- **F8** — the earlier caller list now includes the four template modules
+  and corrects `GitWorkflowService.ts:310` (routeGitManager, not execute).
+  RB33 as amended allows repeatable local operations even when they may
+  run helpers; no A05 exclusions added.
+
+### Runs
+
+Reused the isolated FH2 archive and installed dependencies. The only
+source changes from its original archive to 81d03fccb6 are the two driver
+files and this hand-in. Pinned driver and tests matched the 81d03fccb6
+Git blobs by SHA-256 (also identical at bab5f179a3); the final test copies
+matched 033c84b28c. Per-run synthetic profiles, TEMP, Node, pnpm and Git
+as above. Sequential, --no-cache --maxWorkers=1, verbose + JSON. Counts
+include filtered-out tests as skipped. Two pre-run CPU samples per command.
+Reports: D:\orch-dev\tmp\fh2\logs\f1-*. Labels below match runs.txt.
+
+**Focused:** all 12 existing deterministic rows + 19 new deterministic
+rows, G1 and the new nested test passed (33); G4 skipped without
+VITEST_PENDING. Red used the pinned driver with the new tests, selecting
+the 31 deterministic cases only. Its 16 failures are compared individually
+below. P7 is the intentional negative control described above. Format
+covered only the two TypeScript files. Checks 1 and 2 were development
+runs; format3, types3, lint3 and det-final used the final implementation.
+pnpm exec vp run typecheck in apps/server: no errors; pnpm exec vp lint
+apps/server: 0 errors, 10 existing warnings, none in changed files.
+
+| Label | CPU % before | Wall ms | Exit | Pass/fail/skip |
+| --- | --- | ---: | ---: | --- |
+| f1-p7-base | 9.2/38.3 | 1636 | 0 | 1/0/227 |
+| f1-red | 35.9/39.2 | 5918 | 1 | 15/16/217 |
+| f1-p7-head | 17.2/11.7 | 2575 | 1 | 0/1/247 |
+| f1-format | 35/16.2 | 609 | 0 | — |
+| f1-det | 34.8/27.7 | 5946 | 0 | 33/0/215 |
+| f1-types | 23/46.5 | 17990 | 0 | — |
+| f1-lint | 73.5/78.6 | 3413 | 0 | — |
+| f1-format2 | 17.6/15.6 | 263 | 0 | — |
+| f1-det2 | 12.5/10.2 | 5496 | 0 | 33/0/215 |
+| f1-types2 | 58.5/17.4 | 8613 | 0 | — |
+| f1-lint2 | 17.8/11.9 | 2921 | 0 | — |
+| f1-format3 | 8.8/6 | 404 | 0 | — |
+| f1-types3 | 15.5/10.4 | 8205 | 0 | — |
+| f1-lint3 | 14.1/6 | 2844 | 0 | — |
+| f1-det-final | 6.3/8.3 | 5282 | 0 | 33/0/215 |
+
+**Parallel worktrees:** 20/20 successful, including the lock check before
+renaming, upstream tracking and branch-base assertions. Trace2 showed
+matching config-read exits 128 during one add (run 10) and two unlocks
+(runs 12 and 18); each had a subsequent successful command with identical
+arguments in the same run. The replacement and exhaustion guarantees are
+tested by the forced schedules, not inferred from timing.
+
+| Label | CPU % before | Wall ms | Exit | Pass/fail/skip |
+| --- | --- | ---: | ---: | --- |
+| f1-g8-1 | 7.2/8.6 | 6313 | 0 | 1/0/247 |
+| f1-g8-2 | 5.7/4.9 | 6081 | 0 | 1/0/247 |
+| f1-g8-3 | 7/6.3 | 6491 | 0 | 1/0/247 |
+| f1-g8-4 | 9.5/7.2 | 6297 | 0 | 1/0/247 |
+| f1-g8-5 | 6.8/6.7 | 6711 | 0 | 1/0/247 |
+| f1-g8-6 | 8/10.5 | 6652 | 0 | 1/0/247 |
+| f1-g8-7 | 8.3/5.3 | 6433 | 0 | 1/0/247 |
+| f1-g8-8 | 4.8/8.1 | 5740 | 0 | 1/0/247 |
+| f1-g8-9 | 5.5/8.9 | 5962 | 0 | 1/0/247 |
+| f1-g8-10 | 6.4/4.3 | 6230 | 0 | 1/0/247 |
+| f1-g8-11 | 7.1/5.4 | 6848 | 0 | 1/0/247 |
+| f1-g8-12 | 6.7/5.7 | 5603 | 0 | 1/0/247 |
+| f1-g8-13 | 18.3/15.9 | 5754 | 0 | 1/0/247 |
+| f1-g8-14 | 19.8/15.9 | 5791 | 0 | 1/0/247 |
+| f1-g8-15 | 30.3/77.1 | 8443 | 0 | 1/0/247 |
+| f1-g8-16 | 24.6/81.9 | 11348 | 0 | 1/0/247 |
+| f1-g8-17 | 62.2/28.9 | 6908 | 0 | 1/0/247 |
+| f1-g8-18 | 35.7/11.5 | 5902 | 0 | 1/0/247 |
+| f1-g8-19 | 7.3/4.4 | 5602 | 0 | 1/0/247 |
+| f1-g8-20 | 6.7/8.6 | 5695 | 0 | 1/0/247 |
+
+**Whole file:** 222 prior passes + 20 new passes, twice. All 12 original
+deterministic titles were matched individually in both full runs and
+the final focused run. Same six skips by full title, no VITEST_PENDING,
+ERROR or unhandled exception in either verbose log. Typecheck and lint
+had no diagnostics in the edited files.
+
+| Label | CPU % before | Wall ms | Exit | Pass/fail/skip |
+| --- | --- | ---: | ---: | --- |
+| f1-file-1 | 7.4/6.4 | 275350 | 0 | 242/0/6 |
+| f1-file-2 | 8.5/3.5 | 279054 | 0 | 242/0/6 |
+
+**Paired standalone failures:** N maps to f1-solo-red-N (81d03fccb6
+driver, new test cases) and f1-solo-head-N (033c84b28c). Each cell is
+pass/fail/skip; exit · wall ms · CPU % before. New tests do not exist
+on the pinned commit; the red runs keep the driver byte-identical to
+that commit and bab5f179a3. P7 above was separately run alone on both
+sides, with its expected failure only on the corrected assertion.
+
+| N | Case | Pinned driver + round tests | Round head |
+| --- | --- | --- | --- |
+| 1 | typed config (W4) | 0/1/247; 1 · 1439 · 16.3/20.8 | 1/0/247; 0 · 2929 · 98/100 |
+| 2 | implicit typed read | 0/1/247; 1 · 1289 · 97.5/23.3 | 1/0/247; 0 · 2687 · 100/100 |
+| 3 | local path with default | 0/1/247; 1 · 1369 · 13.6/22.9 | 1/0/247; 0 · 1410 · 100/84.9 |
+| 4 | all integers | 0/1/247; 1 · 1425 · 23/26.7 | 1/0/247; 0 · 1469 · 22/46.5 |
+| 5 | boolean regexp | 0/1/247; 1 · 1516 · 29.2/23.5 | 1/0/247; 0 · 1305 · 26.7/15.6 |
+| 6 | tracking =ref | 0/1/247; 1 · 1568 · 37.4/39.5 | 1/0/247; 0 · 1290 · 9.7/10.1 |
+| 7 | tracking ref | 0/1/247; 1 · 1658 · 41/41.4 | 1/0/247; 0 · 1284 · 10.3/14.6 |
+| 8 | raw unlock | 0/1/247; 1 · 3002 · 89.7/100 | 1/0/247; 0 · 1222 · 13.9/11.6 |
+| 9 | snapshot detail (P2) | 0/1/247; 1 · 4629 · 100/100 | 1/0/247; 0 · 1815 · 8.7/11.3 |
+| 10 | empty gitdir | 0/1/247; 1 · 2707 · 100/100 | 1/0/247; 0 · 1257 · 9.5/10.1 |
+| 11 | malformed gitdir | 0/1/247; 1 · 3353 · 98.3/100 | 1/0/247; 0 · 1216 · 12.1/9.2 |
+| 12 | junction parent | 0/1/247; 1 · 4338 · 100/100 | 1/0/247; 0 · 1256 · 5.7/6 |
+| 13 | replaced lock (P4/W1) | 0/1/247; 1 · 3655 · 100/100 | 1/0/247; 0 · 1317 · 9.7/5.6 |
+| 14 | bare commondir | 0/1/247; 1 · 3272 · 100/100 | 1/0/247; 0 · 1274 · 7/6.8 |
+| 15 | unreadable sibling (P6/W2) | 0/1/247; 1 · 2582 · 100/89 | 1/0/247; 0 · 1224 · 7.4/11.2 |
+| 16 | exhausted after claim (P5) | 0/1/247; 1 · 3558 · 99.9/100 | 1/0/247; 0 · 1897 · 8.7/5.6 |
+
+Causes at the pinned driver:
+
+- 1–7: unmatched config or tracking argv, returning the first 128.
+- 8: the raw unlock retried instead of returning 128 to its caller.
+- 9: the raw exhaustion error preempted the caller's fallback.
+- 10–12: the failed add was replayed instead of refusing an empty,
+  malformed or physically matching registration.
+- 13: the inner retry unlocked a replacement without inspecting it.
+- 14: the bare path did not match the commondir retry expression.
+- 15: the first sibling's PermissionDenied aborted release.
+- 16: exhausted unlock surfaced as a failure after the claim.
+
+Only the three authorized files changed since 81d03fccb6. Final
+`git status --porcelain` empty after the hand-in commit.
