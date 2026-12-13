@@ -957,3 +957,6 @@ NF-fix6 round 1 isolated runner, synthetic home and fixtures only. No live T3 or
 - **Bridge:** `vp test run packages/orchestration-bridge/src --no-cache --fileParallelism --maxWorkers=3 --reporter=json --outputFile=<logs>\bridge.json`: 18/18 passed in 6 files, 0 failed, exit 0.
 - `vp run --no-cache --filter <package> typecheck` for `@t3tools/orchestration-bridge` and `t3`: exits 0/0 with `VP_REMOTE_CACHE=off`. The first bridge invocation used `false`, which Vite+ rejected before compilation (exit 1). Reproduced alone and at clean base, exits 1/1; `off` also passed at base, exit 0. Restored the identical tested diff.
 - `vp run --no-cache lint packages/orchestration-bridge/src/neonEvidence.ts apps/server/scripts/neon-fixture.mjs <neon>`: 0 errors, 0 warnings, exit 0. `vp fmt --write` on the fixture and test, then the parser, exits 0/0. `git diff --check`: empty, exit 0.
+- After the implementation commit, `git diff --check 7fe9a49736...HEAD` and `git status --porcelain --untracked-files=all`: both empty, exits 0/0. The committed three-file code and test diff matched the tested patch byte for byte.
+
+B3B-NF-FIX7-DONE 671bcd5d777785f09fadff2a521d5c558dd13c11
