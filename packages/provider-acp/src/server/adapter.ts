@@ -11611,9 +11611,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     yield* requireRuntimeRestart;
                   }
                   // An agent that answered with an error may still finish tools it started,
-                  // never pending ones; any other failure means its process or pipe is gone.
-                  const agentAnswered =
+                  // never pending ones. A local refusal is not an answer from the agent.
+                  // orchestration-bridge seam
+                  const requestError =
                     Result.isSuccess(error) && error.success._tag === "AcpRequestError";
+                  const localRefusal = requestError && !Neon.retryable(error.success);
+                  // Otherwise clearTerminatedBackgroundWork cancels the requests below.
+                  if (interrupted && localRefusal) yield* cancelPendingRuntimeRequests();
+                  const agentAnswered = requestError && !localRefusal;
                   if (!interrupted) {
                     yield* terminalizeOpenForegroundTools(context, "failed", {
                       unstartedOnly: agentAnswered,
@@ -12298,6 +12303,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                                 steerMeta !== undefined &&
                                 error._tag === "AcpRequestError" &&
                                 error.code === -32600 &&
+                                // orchestration-bridge seam
+                                Neon.retryable(error) &&
                                 !context.interrupted &&
                                 !context.finalized &&
                                 !superseded(),
