@@ -89,6 +89,13 @@ returned EPERM (CPU 39.7/44.1, 281 ms, probe exit 0 reporting denial).
   Changing host permissions or the shared probe is outside the brief.
   A different fixture would not prove the existing symlink case.
 
+### Answer — 8 + 1 governs on this host
+
+BRIEF.md:65 is corrected to every registered merge row (eight here)
+plus G11. The symlinked row is **not registered on this host (no symlink
+privilege)**: the isolated Node probe returned EPERM as recorded above.
+No change to host permissions or the shared probe.
+
 ## G8 write checks
 
 Same isolated Windows/Git setup as above. In a new temporary repository,
@@ -113,25 +120,28 @@ For add, the two probes above disprove unconditional replay. RB33 replaces
 that premise with an absence check after each matching failure, including
 a failure in checkout. The existing branch is not created a second time.
 
-## Changes at 6acfaa5510
+## Changes at bab5f179a3
 
 - `apps/server/src/vcs/GitVcsDriverCore.ts`: G8 matching and command
   selection :666,677, fresh scoped attempts inside the existing timeout
   at :1847, shared exit error at :650,1955. Schedule :100,8006 (ten
   retries, 50 ms apart). Even nonzero-tolerant reads fail on exhaustion.
   Registration enumeration and relative backlinks :8653, unlock :8673,
-  state guard :9082, add :9111. The add must report the matching 128,
+  state guard :9099, add :9136. The add must report the matching 128,
   target lstat must say NotFound, and a known common dir must have no
   registration pointing at the target. Inspection errors don't authorize
-  retry. At :9220 a failed unlock after success is surfaced; on prior
+  retry. A missing backlink during registration retries inspection at
+  :9112, not add. At :9245 a failed unlock after success is surfaced; on prior
   failure cleanup preserves the original error. A hook's own replacement
   lock stays its own. G10/G11 :6065 hash the empty tree via empty stdin.
 - `apps/server/src/vcs/GitVcsDriverCore.test.ts`: G1 :185 real-time bound
-  on six queue starts; G2/3 :2552 shell quote; G4 :5876 Windows skip;
-  G5 :6257 sorted packed refs; G6/7/9 :6996,7009,7013,7027,7985,8014
-  positive and negative porcelain checks. G8 :2199 fake spawns for reads,
+  on six queue starts; G2/3 :2621 shell quote; G4 :5946 Windows skip;
+  G5 :6326 sorted packed refs; G6/7/9 :7065,7078,7086,7100,8060,8089
+  positive and negative porcelain checks; :7080 handle the hook's reset
+  only at cancellation. G8 :2199 fake spawns for reads,
   exhaustion, excluded rename and add with neither, path only or registration
-  only; :7260 check all eight locks before rename; :7289 real retry clock.
+  only, :2314 registering sibling versus registering target, :2343 owned versus replaced lock; :7334 check
+  all eight locks before rename; :7362 real retry clock.
 
 ### Allowlisted invocations
 
@@ -140,17 +150,17 @@ forwarded argument arrays; the operation strings do not authorize retry):
 
 | Command | GitVcsDriverCore.ts |
 | --- | --- |
-| rev-parse | 1488,2125,2396,2606,2642,2669,2994,3173,3303,3623,3772,4205 (4216,4230),4599,4621,4632,4793,4859,4927,4958,4967,5038,5156,5222,5273,5764,5801,5836,5955,5971,6189,6421,7948,8040,8080,8148,8566,8873,8952,8961,9317,9397,9587,9650,10178,10201 |
-| show-ref; symbolic-ref reads | 2068,2889,3017,3288,3908,9933,9942,9992; 2659,2900,2960,3658,5795,9346 |
-| for-each-ref; branch display/list | 2083,2967,3868,6731,8132,9603,9957; 10086,10125 |
-| remote list/URLs | 2149,2784,3027,3043,3207,3213,3235,8164,9977 |
-| config reads; set | 1435,2295,3106,3116,3444,3784,5789,6721,7920,7999,8810; 8017 |
-| worktree list; add help only; unlock | 2002,2007 (2015,10146); 9023; 8690 |
-| status; update-index refresh | 4272,9366; 4138,8579 |
-| count-objects; version; merge-base | 2229,2452,4806; 4576; 3143,3192,5280,6184,9375 |
-| rev-list; log; show | 3603,3699,4069,5222; 5860,6438; 6401,7829,8523,8727 |
+| rev-parse | 1488,2125,2396,2606,2642,2669,2994,3173,3303,3623,3772,4205 (4216,4230),4599,4621,4632,4793,4859,4927,4958,4967,5038,5156,5222,5273,5764,5801,5836,5955,5971,6189,6421,7948,8040,8080,8148,8566,8890,8969,8978,9342,9422,9612,9675,10203,10226 |
+| show-ref; symbolic-ref reads | 2068,2889,3017,3288,3908,9958,9967,10017; 2659,2900,2960,3658,5795,9371 |
+| for-each-ref; branch display/list | 2083,2967,3868,6731,8132,9628,9982; 10111,10150 |
+| remote list/URLs | 2149,2784,3027,3043,3207,3213,3235,8164,10002 |
+| config reads; set | 1435,2295,3106,3116,3444,3784,5789,6721,7920,7999,8827; 8017 |
+| worktree list; add help only; unlock | 2002,2007 (2015,10171); 9040; 8693 |
+| status; update-index refresh | 4272,9391; 4138,8579 |
+| count-objects; version; merge-base | 2229,2452,4806; 4576; 3143,3192,5280,6184,9400 |
+| rev-list; log; show | 3603,3699,4069,5222; 5860,6438; 6401,7829,8523,8744 |
 | diff; diff-index | 4689,4698,4733,4850,4872,5101,5146,5255,5289,5300,5877,5894,5937,7468,7494,7545,7562,7599; 4288,6294 |
-| ls-files; ls-tree; check-attr | 4971,6087,6878; 8708,8848; 6837,7911 |
+| ls-files; ls-tree; check-attr | 4971,6087,6878; 8725,8865; 6837,7911 |
 | cat-file; hash-object without path filters | 6366,6376,6384,8540; 6066,7396 (no path only) |
 
 Other callers of the same argv gate (not separate allowlists):
@@ -224,19 +234,207 @@ and JSON reports under `D:\orch-dev\tmp\fh2\logs`. Skips include filtered rows.
   with filterOrFail. types2 passed. Head-new and lint preceded that
   change; head-set, head-g4 and head-merges used the committed sources.
 - head-set: JSON success=true, 25 passes, no assertion or suite failures,
-  **exit 1, cause unknown**. G1, G2/3, G5 (10,020 ms), G6/7, G9, removal
+  **exit 1**. G1, G2/3, G5 (10,020 ms), G6/7, G9, removal
   from inside the worktree, all eight deterministic cases, eight merge
   rows and G11 passed. G4 skipped. Verbose reruns: head-g4 skipped
   normally, head-merges passed 8 + G11. No symlinked row in either set.
-- At the derivation stop: not yet run the 20 isolated head G8 launches,
-  the three whole-file runs (including untracked timings), or all paired
-  standalone reruns. No claim of overall pass.
+- Exact filter rerun with JSON + verbose on the same sources:
+  `head-set-repeat.json` again says success=true, 25/0/199, but
+  `head-set-repeat.log:249` reports two **uncaught read ECONNRESET**
+  errors at TCP.onStreamRead (-4077), one each with main and linked
+  cancellation last. This explains exit 1 on the reproduction; the
+  original JSON-only log did not capture the exceptions. Before the
+  socket change each test alone passed its assertions and exited 1 with
+  one such uncaught error. Each exited 0 after accepting only that reset
+  on the connected gate socket just before interrupting the hook.
 
-`git diff --stat e5ab59b48f` at this stop:
+### Parallel creation: interim failures and controls
+
+These batches are separate, not pooled with the final acceptance series.
+
+- `head-g8-1..3` (driver 6acfaa5510, socket test fix): 2/3. In
+  `head-g8-3-trace.jsonl`, PID suffix a994 added feature/parallel-2;
+  child 7500 reset died at config read, and the parent exited 128.
+  No second add for that target. Parallel-5, by contrast, retried twice
+  and succeeded. Branch cleanup for parallel-2 succeeded. Paired rerun
+  passed at head, failed at base (child reset of parallel-4, same fatal).
+  `child.cjs` denied a config include conditional on the new branch,
+  not the main checkout. Child reset and parent both exited 128 with the
+  permission warning (fatal referred to the include line); no target,
+  registration or lock remained. This one probe does not prove cleanup
+  for all failures. Six scratch G8 runs logging the state guard passed
+  (nine absence checks true); these are not acceptance runs.
+- The trace overlapped three sibling adds. It does not show the exact
+  failed filesystem observation. A controlled missing sibling gitdir
+  followed by publication reproduced an unnecessary refusal in
+  guard-before. The same ordering for a target registration must still
+  refuse. At be2112cc35 both controls pass after rechecking the snapshot.
+  No unconditional checkout replay or direct reset replay.
+- `head-g8-final-1..20` at be2112cc35: 19/20. In run 20, Trace2
+  03:29:30.522–.578 UTC, 776c unlocking parallel-5 exited 128:
+  `failed to read .git/worktrees/feature-parallel-6/commondir: No error`.
+  Sibling 6's add ran .425–.825. Not the config diagnostic. Rerun passed
+  at head, failed on base remote listing (e4c8, config denial 128).
+  Direct Windows repro `commondir.cjs`: an empty sibling commondir
+  produced exactly this error (152 ms, 128); config, index and lock
+  unchanged. Completing the sibling file allowed the same unlock to
+  succeed (227 ms, 0), lock gone. At :8699 only this Windows unlock
+  failure retries inside releaseWorktreeRegistration; ownership and
+  backlink are read afresh. No change to the executeRaw allowlist.
+
+### Final G8 result
+
+**20/20** in fresh profiles at bab5f179a3, against 1/10 at base. Same
+eight creation, lock absence, rename, tracking and base-ref checks on
+every final run. Trace2 JSONL from these 20 runs contained 40 process
+exits of 128 with the config-read diagnostic (not necessarily distinct
+operations). Nine failed locked adds, including seven with a reset child
+reporting the config fatal, and four failed unlocks were each followed by
+exit 0 for an identical argument list in the same run. No direct reset
+retries. No claim about frequency on other loads.
+
+`guard-before` tested the new ordering against the first guard; `guard-after`
+ran the ten deterministic cases at be2112cc35. `unlock-after` ran all
+twelve at bab5f179a3. types3/lint2 and types4/lint3 cover those respective
+versions; both typechecks exited 0, both lints 0 errors and 10 warnings
+in untouched files. No repo-wide checks.
+
+| Label | CPU % before | Wall ms | Exit | Pass/fail/skip |
+| --- | --- | ---: | ---: | --- |
+| head-set-repeat | 22.9/13 | 82938 | 1 | 25/0/199 |
+| before-socket-main | 16.9/14.9 | 12372 | 1 | 1/0/223 |
+| before-socket-linked | 15.7/17.1 | 10389 | 1 | 1/0/223 |
+| after-socket-main | 24.4/24.7 | 10764 | 0 | 1/0/223 |
+| after-socket-linked | 30.4/20.8 | 11227 | 0 | 1/0/223 |
+| head-g8-1 | 35.2/39.6 | 18458 | 0 | 1/0/223 |
+| head-g8-2 | 25.7/22.9 | 18327 | 0 | 1/0/223 |
+| head-g8-3 | 38.3/40.1 | 18875 | 1 | 0/1/223 |
+| rerun-g8-head | 91.2/75.4 | 14430 | 0 | 1/0/223 |
+| rerun-g8-base | 21.4/20.9 | 6223 | 1 | 0/1/215 |
+| child | 29/28.4 | 2100 | 0 | — |
+| probe-g8-1 | 27.2/18.7 | 7803 | 0 | 1/0/223 |
+| probe-g8-2 | 24.9/9.6 | 12207 | 0 | 1/0/223 |
+| probe-g8-3 | 11.7/10.5 | 18816 | 0 | 1/0/223 |
+| probe-g8-4 | 41.6/62.7 | 16557 | 0 | 1/0/223 |
+| probe-g8-5 | 22.2/24.7 | 13705 | 0 | 1/0/223 |
+| probe-g8-6 | 27/36 | 11773 | 0 | 1/0/223 |
+| guard-before | 27.7/32.1 | 2770 | 1 | 1/1/224 |
+| format2 | 36/27.1 | 570 | 0 | — |
+| guard-after | 29.2/30 | 6938 | 0 | 10/0/216 |
+| types3 | 60.6/49.6 | 16175 | 0 | — |
+| lint2 | 30.6/55.5 | 4255 | 0 | — |
+| rerun-g8-unlock-head | 39/32 | 12439 | 0 | 1/0/225 |
+| rerun-g8-unlock-base | 21.6/19.1 | 7503 | 1 | 0/1/215 |
+| commondir | 29.3/19.1 | 5227 | 0 | — |
+| format3 | 23.9/19.3 | 849 | 0 | — |
+| unlock-after | 28.2/19.3 | 3742 | 0 | 12/0/216 |
+| types4 | 24.6/26.7 | 11140 | 0 | — |
+| lint3 | 26.2/27.7 | 4436 | 0 | — |
+
+G8 series: each cell is P/F/S; exit · wall ms · CPU % before. The log labels are
+head-g8-final-N (be2112cc35) and head-g8-checked-N (bab5f179a3), respectively.
+
+| N | Before commondir fix | With commondir fix |
+| --- | --- | --- |
+| 1 | 1/0/225; 0 · 17089 · 23.9/14.4 | 1/0/227; 0 · 11820 · 27.5/25.4 |
+| 2 | 1/0/225; 0 · 16364 · 22.5/13.4 | 1/0/227; 0 · 7281 · 16/30.8 |
+| 3 | 1/0/225; 0 · 13954 · 28/22.7 | 1/0/227; 0 · 6789 · 27.3/39.4 |
+| 4 | 1/0/225; 0 · 13466 · 25.8/31.3 | 1/0/227; 0 · 6636 · 18.1/36.7 |
+| 5 | 1/0/225; 0 · 11887 · 50.3/26.2 | 1/0/227; 0 · 7313 · 19.3/26 |
+| 6 | 1/0/225; 0 · 8250 · 8.9/15.4 | 1/0/227; 0 · 7150 · 25/30.1 |
+| 7 | 1/0/225; 0 · 7120 · 14.8/11.4 | 1/0/227; 0 · 6316 · 25.3/19.1 |
+| 8 | 1/0/225; 0 · 6170 · 20.2/10 | 1/0/227; 0 · 6405 · 19.2/16.9 |
+| 9 | 1/0/225; 0 · 6330 · 7.1/7.2 | 1/0/227; 0 · 6338 · 19.5/22.5 |
+| 10 | 1/0/225; 0 · 6332 · 19/22.3 | 1/0/227; 0 · 8899 · 35/41.9 |
+| 11 | 1/0/225; 0 · 6660 · 10.1/14 | 1/0/227; 0 · 6339 · 24.8/20.6 |
+| 12 | 1/0/225; 0 · 6381 · 14.1/12.4 | 1/0/227; 0 · 6681 · 28/30.1 |
+| 13 | 1/0/225; 0 · 6756 · 11/20.5 | 1/0/227; 0 · 6773 · 31.9/30.1 |
+| 14 | 1/0/225; 0 · 6878 · 24.9/30.1 | 1/0/227; 0 · 6833 · 27.1/31.5 |
+| 15 | 1/0/225; 0 · 7787 · 13.2/8.9 | 1/0/227; 0 · 11382 · 56.6/66.7 |
+| 16 | 1/0/225; 0 · 12506 · 46.2/45.9 | 1/0/227; 0 · 11075 · 73.7/32.7 |
+| 17 | 1/0/225; 0 · 7843 · 49.2/37 | 1/0/227; 0 · 17697 · 37.2/29.5 |
+| 18 | 1/0/225; 0 · 9519 · 24.6/17.8 | 1/0/227; 0 · 8750 · 40.2/37.6 |
+| 19 | 1/0/225; 0 · 9058 · 30.9/34.1 | 1/0/227; 0 · 15518 · 33.2/35.8 |
+| 20 | 0/1/225; 1 · 11128 · 31.1/22.2 | 1/0/227; 0 · 11079 · 36.6/31.3 |
+
+### Whole-file runs
+
+| Label | CPU % before | Wall ms | Exit | Pass/fail/skip | Untracked ms | G5 ms | G8 ms |
+| --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
+| base-file | 13.8/25.8 | 567758 | 1 | 200/11/5 | 90906.8 | 122559.3 | 1435.3 |
+| head-file-1 | 9.5/15.6 | 267995 | 0 | 222/0/6 | 19748.5 | 2732.7 | 3302.0 |
+| head-file-2 | 11.7/4 | 253600 | 0 | 222/0/6 | 13590.2 | 2827.9 | 1822.2 |
+
+Both source files were hash-checked against the respective commits. The
+base failed G1–G11 only. Both head runs passed all eight registered merge
+rows plus G11; their identical skip sets were the existing SIGTERM case,
+four upstream object-transfer cases, and G4. Both JSON reports and process
+exits agree, with no unhandled errors. G5 includes the >1 MB and ref-change
+checks. Untracked is unchanged; these are observations, not speedup claims.
+
+### Standalone failure comparisons
+
+P/F/S; exit · wall ms · CPU % before. Each invocation selects one title;
+G4 at head is selected but skipped. Labels alone-{base,head}-gN, except
+rerun-g8-checked-{base,head}; fake-{red,head}-ID for the new tests.
+The untouched base file has no new rows, so red uses its driver with
+the new test file. All tests used the default timeout.
+
+| Case | Base | Head |
+| --- | --- | --- |
+| G1 | 0/1/215; 1 · 1387 · 9.6/11.4 | 1/0/227; 0 · 1263 · 17.9/17.2 |
+| G2 | 0/1/215; 1 · 1539 · 14.8/8.4 | 1/0/227; 0 · 1597 · 18.5/32.7 |
+| G3 | 0/1/215; 1 · 1483 · 8.1/9.6 | 1/0/227; 0 · 1684 · 28.3/13.4 |
+| G4 | 0/1/215; 1 · 1378 · 9/8.3 | 0/0/228; 0 · 1251 · 18.1/13.7 |
+| G5 | 1/0/215; 0 · 59832 · 8.4/5.1 | 1/0/227; 0 · 5011 · 16.7/11.9 |
+| G6 | 0/1/215; 1 · 2401 · 7.6/10.7 | 1/0/227; 0 · 2808 · 16.4/12.7 |
+| G7 | 0/1/215; 1 · 2110 · 10.6/9.2 | 1/0/227; 0 · 2650 · 16.7/13.7 |
+| G8 | 1/0/215; 0 · 5511 · 6.7/8.7 | 1/0/227; 0 · 5770 · 13.2/13.1 |
+| G9 | 0/1/215; 1 · 2015 · 12.2/6.1 | 1/0/227; 0 · 2007 · 12.8/13.9 |
+| G10 | 0/1/215; 1 · 2314 · 6.2/5.4 | 1/0/227; 0 · 2974 · 15.7/16 |
+| G11 | 0/1/215; 1 · 3563 · 8.4/10.6 | 1/0/227; 0 · 3491 · 25.4/18.5 |
+
+| Deterministic rerun | Base driver, new tests | Head |
+| --- | --- | --- |
+| remote | 0/1/227; 1 · 1329 · 17.3/21.8 | 1/0/227; 0 · 2706 · 91.8/100 |
+| get | 0/1/227; 1 · 1635 · 20.9/31.5 | 1/0/227; 0 · 1522 · 46/31.8 |
+| exhaust | 0/1/227; 1 · 1278 · 24.5/18.3 | 1/0/227; 0 · 2054 · 33.5/32.5 |
+| add | 0/1/227; 1 · 3632 · 15.8/71.6 | 1/0/227; 0 · 1493 · 33.4/48.6 |
+| sibling | 0/1/227; 1 · 3126 · 100/99.5 | 1/0/227; 0 · 3011 · 44.9/78.6 |
+| owned | 0/1/227; 1 · 2977 · 96.9/100 | 1/0/227; 0 · 2904 · 99.8/100 |
+| replaced | 1/0/227; 0 · 1817 · 67.1/59.1 | 1/0/227; 0 · 2189 · 75.6/47.6 |
+
+- G1: the base sample after advancing test time did not include all six
+  real starts. The Windows executable lookup is real async I/O.
+- G2/G3: unquoted fake SSH path passed to sh; both returned
+  remote_unreachable instead of authentication_failed / host_key_unverified.
+- G4: spawn failed with the trailing-space cwd. Only this fixture is skipped.
+- G5: 120 s timeout on base-file during expensive ref setup (still 16,000
+  loose entries and no packed-refs at the ~100 s check). Passed alone,
+  58,613 ms test time on base, 3,704 ms at head.
+- G6/G7/G9: base compared D:/ porcelain with native backslashes. Both
+  cancellation cases additionally require the gate socket handling above.
+- G8: base-file failed on listRemoteNames, cause not shown in that
+  error. The final standalone rerun passed on both; earlier isolated
+  base traces above independently show matching config fatalities in
+  remote and add. The final pair is outside the 10/20 comparisons.
+- G10/G11: from nested cwd, the NUL argument makes Git open nested/NUL
+  (DIAGNOSIS.md G10/G11). Base G10 failed in review.emptyTree; G11
+  got a generic Git exit instead of the expected unresolved conflict.
+- New rows: base returned the first 128 (remote, add, sibling), returned
+  null instead of a value or an exhausted failure (get, exhaust), or
+  logged one unlock failure instead of retrying (owned). Replaced is
+  the control: neither driver should clear a replacement lock.
+
+### Delivery
+
+Code at bab5f179a3. Only this hand-in changes afterward.
+`git status --porcelain` empty after the hand-in commit.
+`git diff --stat e5ab59b48f`:
 
 ```
- apps/server/src/vcs/GitVcsDriverCore.test.ts | 179 ++++++++++++++--
- apps/server/src/vcs/GitVcsDriverCore.ts      | 310 ++++++++++++++++++++-------
- packages/orchestration-bridge/HANDIN-FH2.md  | 242 +++++++++++++++++++++
- 3 files changed, 633 insertions(+), 98 deletions(-)
+ apps/server/src/vcs/GitVcsDriverCore.test.ts | 258 ++++++++++++++--
+ apps/server/src/vcs/GitVcsDriverCore.ts      | 349 +++++++++++++++------
+ packages/orchestration-bridge/HANDIN-FH2.md  | 440 +++++++++++++++++++++++++++
+ 3 files changed, 939 insertions(+), 108 deletions(-)
 ```
