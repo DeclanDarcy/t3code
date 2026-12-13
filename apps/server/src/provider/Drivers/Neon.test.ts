@@ -990,6 +990,8 @@ it.live("TF5: unreadable prefixes and missing append support", () =>
 
 const noConversationLine =
   /^Orchestration agent check: no evidence \(log: no matching conversation; lines 3; parsed 3; requests 1; conversation lines 0; port: seen; metadata: not called; polls [1-9]\d*; port at \d+ ms\)$/;
+const unrecognizedConversationLine =
+  /^Orchestration agent check: no evidence \(log: no matching conversation; lines 4; parsed 4; requests 1; conversation lines 0; port: seen; metadata: not called; polls [1-9]\d*; port at \d+ ms\)$/;
 const metadataNotFound =
   /^Orchestration agent check: no evidence \(log: ready; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not found; polls [1-9]\d*(?:; aborted in flight)?; first ready \d+ ms; port at \d+ ms\)$/;
 
@@ -1003,6 +1005,9 @@ it.live.each(
         /^Orchestration agent check: no evidence \(log: no request line; lines 4; parsed 3; requests 0; conversation lines 1; port: seen; metadata: not called; polls [1-9]\d*; port at \d+ ms\)$/,
       ],
       ["no-id", noConversationLine],
+      ["lowercase-backend", unrecognizedConversationLine],
+      ["frontend", unrecognizedConversationLine],
+      ["extra-text", unrecognizedConversationLine],
       [
         "wrong-id",
         /^Orchestration agent check: no evidence \(log: no matching conversation; lines 4; parsed 4; requests 1; conversation lines 1; port: seen; metadata: not called; polls [1-9]\d*; port at \d+ ms\)$/,
@@ -1080,7 +1085,7 @@ it.live.each(
         ).toEqual(["session/prompt", "session/cancel"]);
       }
       const requests = h.events().filter((e) => e.method === "metadata/request");
-      if (mode === "two-ids") expect(requests).toHaveLength(0);
+      if (message.includes("metadata: not called;")) expect(requests).toHaveLength(0);
       if (mode === "hang") expect(requests).toHaveLength(1);
       if (mode === "not-found-then-hang") expect(requests).toHaveLength(2);
       if (mode === "delayed-not-found" || (mode === "hang" && !message.includes("polls 0;"))) {
@@ -1279,10 +1284,14 @@ it.live("TF7: clean Stop during verification retains a subsequent refusal", () =
   ),
 );
 
-it.live("TF7: a lazy session is checked on its first turn only", () =>
+it.live.each([
+  { mode: "normal", suffix: " (backend=BACKEND_TYPE_UNSPECIFIED)" },
+  { mode: "bare", suffix: "" },
+])("TF7: a lazy session is checked on its first turn only ($mode)", ({ mode, suffix }) =>
   scenario(
     Effect.fnUntraced(function* (h) {
       const lane = yield* h.create();
+      h.mode(mode);
       const { providerThread, turn } = yield* lane.open();
       const args = h.spawns()[0]!.args!;
       const log = args[args.indexOf("--log-file") + 1]!;
@@ -1296,12 +1305,14 @@ it.live("TF7: a lazy session is checked on its first turn only", () =>
         ),
       ).toBe('{"code":"not_found"}');
       yield* turn();
-      expect(read(log)).toContain("Created conversation " + id);
+      expect(read(log)).toContain("Created conversation " + id + suffix + "\r\n");
       expect(h.prompts()).toHaveLength(1);
       h.mode("500");
       yield* turn();
       expect(h.prompts().map((e) => e.sessionId)).toEqual([id, id]);
-      expect(h.events().filter((e) => e.method === "metadata/request")).toHaveLength(1);
+      expect(h.events().filter((e) => e.method === "metadata/request")).toEqual([
+        { method: "metadata/request", sessionId: id },
+      ]);
       expect(h.cancels()).toHaveLength(0);
       expect(h.opens()).toHaveLength(1);
       expect(h.spawns()).toHaveLength(1);

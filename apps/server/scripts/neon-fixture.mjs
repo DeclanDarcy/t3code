@@ -203,6 +203,12 @@ if (log) {
   record({ port });
 }
 const line = (message) => "I1212 00:00:00.000000 123 session_handlers.go:33] " + message + "\r\n";
+const creationSuffix = new Map([
+  ["bare", ""],
+  ["lowercase-backend", " (backend=lowercase)"],
+  ["frontend", " (frontend=X)"],
+  ["extra-text", " (backend=X) extra"],
+]);
 const send = (message) =>
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const answer = (id, result, error) => send({ id, result, error });
@@ -322,9 +328,9 @@ for await (const raw of input) {
     if (first) {
       session.ready = true;
       if (log && !["no-file", "unreadable", "no-id"].includes(scenario)) {
-        const created = line(
-          "Created conversation " + (scenario === "wrong-id" ? "different" : sessionId),
-        );
+        const conversationId = scenario === "wrong-id" ? "different" : sessionId;
+        const suffix = creationSuffix.get(scenario) ?? " (backend=BACKEND_TYPE_UNSPECIFIED)";
+        const created = line("Created conversation " + conversationId + suffix);
         if (scenario === "late" || scenario === "delayed-not-found")
           setTimeout(() => NodeFS.appendFileSync(log, created), scenario === "late" ? 5500 : 250);
         else NodeFS.appendFileSync(log, scenario === "two-ids" ? created + created : created);
@@ -334,7 +340,11 @@ for await (const raw of input) {
       ready(sessionId);
       continue;
     }
-    if (first && log && !["normal", "retry", "auth-retry", "fast-reply"].includes(scenario)) {
+    if (
+      first &&
+      log &&
+      !["normal", "bare", "retry", "auth-retry", "fast-reply"].includes(scenario)
+    ) {
       session.held = id;
       continue;
     }

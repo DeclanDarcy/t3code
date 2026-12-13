@@ -936,3 +936,27 @@ Same isolated allowlist and offline install as NF-fix6. Node 26.14.0, `vp` = `no
 **Previous EK3 disposition (supplied ACP diagnosis, not new runs).** The Kiro question above is resolved: two live fork replay processes share a cursor/status path, a Windows rename collision drops the close reply, and the frozen test clock prevents the internal timeout. The `acp_elicitation` harness reads before the question item is projected and submits unknown answer keys. GitVcs :1037 leaves four blocker fibers using the clone directories during cleanup. All three are harness faults assigned to a separate increment. No changes for them, no EK3 batch requested in this round.
 
 B3B-NF-FIX6-FIX1-DONE 884b0d3b1945d4ab5ebbb9808bca4bd30ec68a75
+
+## NF-fix7
+
+RB31, base `7fe9a497364e380282bae5d54c95209341886080`. At `packages/orchestration-bridge/src/neonEvidence.ts:70`, NF7a now accepts the bare creation line or exactly one trailing ` (backend=<NAME>)` with `[A-Z_]+`. The ID capture remains `\S+` and must equal the returned session ID (:78). No timing, counting, refusal, latch, version, NF7b or adapter changes. No listed seam moved.
+
+`apps/server/scripts/neon-fixture.mjs:206,331–333,346` defaults to the suffix observed by NL (QUESTIONS-B3b-NL.md at `c518fe3`, RB30), with bare and malformed variants. The fixture still emits on the first prompt; this checks the line format, not live provider timing. `apps/server/src/provider/Drivers/Neon.test.ts:1287–1315` checks the complete line ending and one metadata request for the returned ID across two turns. The refusal rows (:993, :1008–1014, :1066–1091) check the diagnostic, no metadata request, one prompt and cancel, and no second prompt.
+
+### Verification
+
+NF-fix6 round 1 isolated runner, synthetic home and fixtures only. No live T3 or provider. Node 26.14.0; `vp` = `node node_modules/vite-plus/bin/vp`; `<logs>` = `D:\orch-dev\tmp\nff7\logs`; `<neon>` = `apps/server/src/provider/Drivers/Neon.test.ts`.
+
+- `node D:\orch-dev\tools\pnpm-12.26.0\node_modules\pnpm\bin\pnpm.mjs install --offline --frozen-lockfile --store-dir D:\orch-dev\pnpm-store --config.minimumReleaseAge=0`: 2,106 packages, 0 downloads, exit 0.
+- **Negative control:** `vp test run <neon> --no-cache --maxWorkers=1 --reporter=default --reporter=json --outputFile.json=<logs>\<label>.json -t 'TF7: a lazy session.*normal'`. At base with only the fixture and test edits (`base-normal`), the row failed as expected: `Orchestration agent check: no evidence`, 4 parsed lines, 1 request, 0 conversation lines, port seen, metadata not called, exit 1. After the one-line parser change (`head-normal`), 1 passed, exit 0. Both runs had 116 nonmatching rows.
+- **Neon:** same command without `-t` and its filter, label `neon`: 117/117 passed (113 + 4), 0 failed, exit 0. All six TF7 expectations below ran in this command.
+  - `normal` with ` (backend=BACKEND_TYPE_UNSPECIFIED)` and `bare` without a suffix both passed NF7a and reached NF7b once for the matching ID.
+  - `lowercase-backend` (` (backend=lowercase)`), `frontend` (` (frontend=X)`) and `extra-text` (` (backend=X) extra`) each produced `Orchestration agent check: no evidence`, 0 conversation lines, metadata not called.
+  - `wrong-id` with the default suffix produced the same refusal, 1 conversation line, no matching ID, metadata not called.
+- **Installation:** same unfiltered command with `apps/server/src/provider/AntigravityInstallation.test.ts`, label `installation`: 20 passed, 4 skipped, 0 failed, exit 0.
+- **Bridge:** `vp test run packages/orchestration-bridge/src --no-cache --fileParallelism --maxWorkers=3 --reporter=json --outputFile=<logs>\bridge.json`: 18/18 passed in 6 files, 0 failed, exit 0.
+- `vp run --no-cache --filter <package> typecheck` for `@t3tools/orchestration-bridge` and `t3`: exits 0/0 with `VP_REMOTE_CACHE=off`. The first bridge invocation used `false`, which Vite+ rejected before compilation (exit 1). Reproduced alone and at clean base, exits 1/1; `off` also passed at base, exit 0. Restored the identical tested diff.
+- `vp run --no-cache lint packages/orchestration-bridge/src/neonEvidence.ts apps/server/scripts/neon-fixture.mjs <neon>`: 0 errors, 0 warnings, exit 0. `vp fmt --write` on the fixture and test, then the parser, exits 0/0. `git diff --check`: empty, exit 0.
+- After the implementation commit, `git diff --check 7fe9a49736...HEAD` and `git status --porcelain --untracked-files=all`: both empty, exits 0/0. The committed three-file code and test diff matched the tested patch byte for byte.
+
+B3B-NF-FIX7-DONE 671bcd5d777785f09fadff2a521d5c558dd13c11
