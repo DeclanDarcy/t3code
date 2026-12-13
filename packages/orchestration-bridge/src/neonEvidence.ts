@@ -67,7 +67,7 @@ async function evidence(file: string, request: Request, signal: AbortSignal, onP
       }
       if (current && /^Agent ".*" not found, falling back to default$/.test(message))
         current.fallback = true;
-      const created = /^Created conversation (\S+)$/.exec(message);
+      const created = /^Created conversation (\S+)(?: \(backend=[A-Z_]+\))?$/.exec(message);
       if (created) {
         conversations++;
         if (!current) continue;
