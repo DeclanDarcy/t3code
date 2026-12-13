@@ -97,6 +97,7 @@ function filterPrivateCheckpointRefs(stdout: string): string {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const CONFIG_RETRY = { times: 10, schedule: Schedule.spaced("50 millis") };
 /** T3's record of the branch, named as on the host, that a branch was cut from. */
 const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merge-base`;
 /**
@@ -644,6 +645,151 @@ function gitCommandContext(
     cwd: input.cwd,
     argumentCount: input.args.length,
   } as const;
+}
+
+function gitExitError(
+  input: Pick<GitVcsDriver.ExecuteGitInput, "operation" | "cwd" | "args">,
+  result: GitVcsDriver.ExecuteGitResult,
+  fallbackErrorDetail?: string,
+) {
+  const reason = classifyGitFailure(result.stderr);
+  return new GitCommandError({
+    ...gitCommandContext(input),
+    ...(reason === null ? {} : { reason }),
+    detail: fallbackErrorDetail ?? gitFailureDetail(reason),
+    exitCode: result.exitCode,
+    stdoutLength: result.stdout.length,
+    stderrLength: result.stderr.length,
+  });
+}
+
+function failedToReadConfig(result: GitVcsDriver.ExecuteGitResult) {
+  return (
+    result.exitCode === 128 &&
+    /unable to access '[^'\n]*config': Permission denied|unknown error occurred while reading the configuration files/.test(
+      result.stderr,
+    )
+  );
+}
+
+// A hook or child Git can fail *after* its parent changed the repository. Only replay
+// local reads and the specific repeatable writes below, never an arbitrary subcommand.
+function canRetryConfigRead(args: ReadonlyArray<string>) {
+  let i = 0;
+  while (args[i] === "-c" || args[i] === "--git-dir") i += 2;
+  if (args[i] === "--literal-pathspecs") i++;
+  const [command, ...params] = args.slice(i);
+  const [first, second, third] = params;
+  switch (command) {
+    case "rev-parse":
+    case "show-ref":
+    case "for-each-ref":
+    case "status":
+    case "ls-files":
+    case "ls-tree":
+    case "merge-base":
+    case "count-objects":
+    case "check-attr":
+    case "check-ref-format":
+    case "version":
+      return true;
+    case "var":
+      return first === "GIT_ATTR_SYSTEM";
+    case "log":
+    case "rev-list":
+    case "show":
+    case "diff":
+    case "diff-index":
+    case "diff-tree":
+      return !params.some(
+        (arg) => arg === "--output" || arg.startsWith("--output=") || arg === "--ext-diff",
+      );
+    case "cat-file":
+      return first === "blob" || first === "commit" || first === "-e";
+    case "symbolic-ref":
+      return (
+        (params.length === 1 && first?.startsWith("refs/") === true) ||
+        (first === "--quiet" &&
+          (params.length === 2 || (second === "--short" && params.length === 3)))
+      );
+    case "branch":
+      if (first === "--set-upstream-to" || first?.startsWith("--set-upstream-to=")) {
+        const separate = first === "--set-upstream-to";
+        const upstream = separate ? second : first.slice("--set-upstream-to=".length);
+        const branch = params.slice(separate ? 2 : 1);
+        return (
+          !!upstream &&
+          !upstream.startsWith("-") &&
+          ((branch.length === 1 && !!branch[0] && !branch[0].startsWith("-")) ||
+            (branch.length === 2 && branch[0] === "--" && !!branch[1]))
+        );
+      }
+      return (
+        (first === "--show-current" && params.length === 1) ||
+        (first === "--list" &&
+          second === "--no-column" &&
+          third?.startsWith("--format=") === true &&
+          params.length === 3)
+      );
+    case "remote":
+      return first === undefined || (first === "-v" && params.length === 1) || first === "get-url";
+    case "worktree":
+      return first === "list" || (first === "add" && second === "-h" && params.length === 2);
+    case "config": {
+      if (first === "-z" && second === "--blob")
+        return params.length === 5 && params[3] === "--get-regexp" && !params[4]?.startsWith("-");
+      if (first === "--list")
+        return params.length === 1 || (second === "-z" && params.length === 2);
+      if (first === "--unset") return params.length === 2 && !second?.startsWith("-");
+      const key = /^[a-z][\w-]*\./i;
+      if (key.test(first ?? "")) return params.length <= 2;
+      let get = false;
+      let index = 0;
+      while (params[index]?.startsWith("-")) {
+        const flag = params[index++]!;
+        if (["--get", "--get-all", "--get-regexp"].includes(flag)) {
+          if (get) return false;
+          get = true;
+        } else if (flag === "--default") {
+          index++;
+        } else if (
+          ![
+            "--includes",
+            "--null",
+            "--show-scope",
+            "--name-only",
+            "--bool",
+            "--int",
+            "--path",
+            "--local",
+          ].includes(flag) &&
+          !/^--type=.+/.test(flag) &&
+          !flag.startsWith("--default=")
+        )
+          return false;
+      }
+      if (!get) return index + 1 === params.length && key.test(params[index] ?? "");
+      return (
+        index < params.length &&
+        (params.length === index + 1 ||
+          (params.length === index + 2 && !params[index + 1]?.startsWith("-")))
+      );
+    }
+    case "update-index":
+      return (
+        first === "-q" &&
+        params.length === 3 &&
+        ((second === "--refresh" && third === "--force-write-index") ||
+          (second === "--ignore-submodules" && third === "--refresh"))
+      );
+    case "hash-object":
+      return (
+        (first === "--stdin" && params.length === 1) ||
+        (first === "-t" && second === "tree" && third === "--stdin" && params.length === 3)
+      );
+    default:
+      return false;
+  }
 }
 
 // Stderr can echo credentials from argv/URLs; classify fixed patterns without exposing matched text.
@@ -1571,8 +1717,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     });
   });
 
-  const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
-    function* (input) {
+  type InternalGitCommand = GitVcsDriver.ExecuteGitInput &
+    Pick<ExecuteGitOptions, "fallbackErrorDetail">;
+  const executeRaw = Effect.fnUntraced(
+    // Attempts need fresh process scopes but share one deadline and one process permit.
+    function* (
+      input: InternalGitCommand,
+    ): Effect.fn.Return<GitVcsDriver.ExecuteGitResult, GitCommandError> {
       const commandInput = {
         ...input,
         args: [...input.args],
@@ -1726,18 +1877,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ).pipe(Effect.map(([stdout, stderr, exitCode]) => [stdout, stderr, exitCode] as const));
         yield* trace2Monitor.flush;
 
-        if (!input.allowNonZeroExit && exitCode !== 0) {
-          const reason = classifyGitFailure(stderr.text);
-          return yield* new GitCommandError({
-            ...gitCommandContext(commandInput),
-            ...(reason === null ? {} : { reason }),
-            detail: gitFailureDetail(reason),
-            exitCode,
-            stdoutLength: stdout.text.length,
-            stderrLength: stderr.text.length,
-          });
-        }
-
         return {
           exitCode,
           stdout: stdout.text,
@@ -1747,24 +1886,34 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         } satisfies GitVcsDriver.ExecuteGitResult;
       });
 
-      const execution = runGitCommand().pipe(Effect.scoped);
-      if (timeoutMs === null) {
-        return yield* execution;
+      const once = runGitCommand().pipe(Effect.scoped);
+      const retry = (result: GitVcsDriver.ExecuteGitResult) =>
+        hostPlatform === "win32" &&
+        failedToReadConfig(result) &&
+        canRetryConfigRead(commandInput.args);
+      const execution =
+        hostPlatform === "win32"
+          ? once.pipe(Effect.repeat({ ...CONFIG_RETRY, while: retry }))
+          : once;
+      const result = yield* timeoutMs === null
+        ? execution
+        : execution.pipe(
+            Effect.timeoutOrElse({
+              duration: timeoutMs,
+              orElse: () =>
+                Effect.fail(
+                  new GitCommandError({
+                    ...gitCommandContext(commandInput),
+                    detail: "Git command timed out.",
+                  }),
+                ),
+            }),
+          );
+      // Even a nonzero-tolerant read cannot interpret an exhausted config failure as "unset".
+      if (result.exitCode !== 0 && (!input.allowNonZeroExit || retry(result))) {
+        return yield* gitExitError(commandInput, result, input.fallbackErrorDetail);
       }
-
-      return yield* execution.pipe(
-        Effect.timeoutOption(timeoutMs),
-        Effect.flatMap((result) =>
-          Effect.fromOption(
-            result,
-            () =>
-              new GitCommandError({
-                ...gitCommandContext(commandInput),
-                detail: "Git command timed out.",
-              }),
-          ),
-        ),
-      );
+      return result;
     },
   );
 
@@ -1783,7 +1932,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }),
     );
 
-  const execute: GitVcsDriver.GitVcsDriver["Service"]["execute"] = (input) =>
+  const execute = (input: InternalGitCommand) =>
     executeRaw(input).pipe(
       withMetrics({
         counter: gitCommandsTotal,
@@ -1831,7 +1980,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       args,
       ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
       ...(options.env !== undefined ? { env: options.env } : {}),
-      allowNonZeroExit: true,
+      allowNonZeroExit: options.allowNonZeroExit === true,
+      fallbackErrorDetail: options.fallbackErrorDetail,
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
       ...(options.appendTruncationMarker !== undefined
@@ -1844,24 +1994,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ...(options.progress ? { progress: options.progress } : {}),
       ...(options.writesSharedConfig ? { writesSharedConfig: true } : {}),
       ...(options.pushes ? { pushes: true } : {}),
-    }).pipe(
-      Effect.flatMap((result) => {
-        if (options.allowNonZeroExit || result.exitCode === 0) {
-          return Effect.succeed(result);
-        }
-        const reason = classifyGitFailure(result.stderr);
-        return Effect.fail(
-          new GitCommandError({
-            ...gitCommandContext({ operation, cwd, args }),
-            ...(reason === null ? {} : { reason }),
-            detail: options.fallbackErrorDetail ?? gitFailureDetail(reason),
-            ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
-            stdoutLength: result.stdout.length,
-            stderrLength: result.stderr.length,
-          }),
-        );
-      }),
-    );
+    });
 
   const executeGitWithStableDiagnostics = (
     operation: string,
@@ -5968,12 +6101,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   });
 
   const readEmptyTreeHash = Effect.fn("readEmptyTreeHash")(function* (cwd: string) {
-    const stdout = yield* runGitStdout("GitVcsDriver.review.emptyTree", cwd, [
-      "hash-object",
-      "-t",
-      "tree",
-      (yield* HostProcess.Platform) === "win32" ? "NUL" : "/dev/null",
-    ]);
+    const { stdout } = yield* executeGit(
+      "GitVcsDriver.review.emptyTree",
+      cwd,
+      ["hash-object", "-t", "tree", "--stdin"],
+      { stdin: "" },
+    );
     return stdout.trim();
   });
 
@@ -7911,9 +8044,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const retryWhileConfigLocked = <A>(effect: Effect.Effect<A, GitCommandError>) =>
     effect.pipe(
       Effect.retry({
+        ...CONFIG_RETRY,
         while: (error) => error.reason === "config_locked",
-        times: 10,
-        schedule: Schedule.spaced("50 millis"),
       }),
     );
 
@@ -8556,38 +8688,108 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
-  // Git writes the lock reason during registration, before checkout or user hooks can run.
-  const releaseWorktreeRegistration = Effect.fn("releaseWorktreeRegistration")(function* (
-    cwd: string,
-    resolveCommonDir: ReturnType<typeof readGitCommonDir>,
-    reason: string,
-    remove: boolean,
-  ) {
-    const commonDir = yield* resolveCommonDir;
-    if (commonDir === null) return;
+  const worktreeRegistrations = (commonDir: string) => {
     const registrations = path.join(commonDir, "worktrees");
-    const entries = yield* fileSystem.readDirectory(registrations).pipe(
+    return fileSystem.readDirectory(registrations).pipe(
       Effect.catchIf(
         (error) => error.reason._tag === "NotFound",
         () => Effect.succeed([]),
       ),
+      Effect.map((entries) => entries.map((entry) => path.join(registrations, entry))),
     );
-    for (const entry of entries) {
-      const adminDir = path.join(registrations, entry);
-      const locked = yield* fileSystem
-        .readFileString(path.join(adminDir, "locked"))
-        .pipe(Effect.orElseSucceed(() => ""));
-      if (locked.replace(/\r?\n$/, "") !== reason) continue;
-      // gitdir can be relative to the registration with worktree.useRelativePaths enabled.
-      const gitdir = yield* fileSystem.readFileString(path.join(adminDir, "gitdir"));
-      const registered = path.dirname(path.resolve(adminDir, gitdir.replace(/\r?\n$/, "")));
-      yield* runGit("GitVcsDriver.createWorktree.unlock", cwd, [
-        "worktree",
-        "unlock",
-        "--",
-        registered,
-      ]);
-      if (remove) yield* removeWorktree({ cwd, path: registered, force: true });
+  };
+
+  // Git can suffix the admin directory on collision, and gitdir can be relative to it.
+  const registeredWorktreePath = Effect.fn("registeredWorktreePath")(function* (adminDir: string) {
+    const file = path.join(adminDir, "gitdir");
+    const gitdir = (yield* fileSystem.readFileString(file)).replace(/\r?\n$/, "");
+    const backlink = path.resolve(adminDir, gitdir);
+    if (!gitdir || gitdir.includes("\0") || path.basename(backlink) !== ".git") {
+      return yield* PlatformError.systemError({
+        _tag: "InvalidData",
+        module: "FileSystem",
+        method: "registeredWorktreePath",
+        pathOrDescriptor: file,
+      });
+    }
+    return path.dirname(backlink);
+  });
+
+  // A missing checkout can still be addressed through a junction in its parent chain.
+  const physicalWorktreePath = (
+    target: string,
+  ): Effect.Effect<string, PlatformError.PlatformError> =>
+    fileSystem.realPath(target).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound" && path.dirname(target) !== target,
+        () =>
+          physicalWorktreePath(path.dirname(target)).pipe(
+            Effect.map((parent) => path.join(parent, path.basename(target))),
+          ),
+      ),
+    );
+
+  const retryableUnlock = (result: GitVcsDriver.ExecuteGitResult) =>
+    hostPlatform === "win32" &&
+    (failedToReadConfig(result) ||
+      (result.exitCode === 128 &&
+        /failed to read (?:[^\n]*[/\\])?worktrees[/\\][^/\\\n]+[/\\]commondir:/.test(
+          result.stderr,
+        )));
+
+  // Git writes the lock reason during registration, before checkout or user hooks can run.
+  const releaseWorktreeRegistration = Effect.fn("releaseWorktreeRegistration")(function* (
+    cwd: string,
+    worktreePath: string,
+    resolveCommonDir: ReturnType<typeof readGitCommonDir>,
+    reason: string,
+    action: "remove" | "unlock" | "claimed",
+  ) {
+    const commonDir = yield* resolveCommonDir;
+    if (commonDir === null) return;
+    for (const adminDir of yield* worktreeRegistrations(commonDir)) {
+      const operation = "GitVcsDriver.createWorktree.unlock";
+      const unlocked = yield* Effect.gen(function* () {
+        const locked = yield* fileSystem.readFileString(path.join(adminDir, "locked")).pipe(
+          Effect.catch((error) =>
+            Effect.gen(function* () {
+              if (error.reason._tag === "NotFound") return "";
+              const registered = yield* registeredWorktreePath(adminDir);
+              if (path.relative(registered, worktreePath) === "") return yield* error;
+              const target = yield* physicalWorktreePath(worktreePath);
+              if (path.relative(yield* physicalWorktreePath(registered), target) === "")
+                return yield* error;
+              return "";
+            }),
+          ),
+        );
+        if (locked.replace(/\r?\n$/, "") !== reason) return null;
+        const registered = yield* registeredWorktreePath(adminDir);
+        const args = ["worktree", "unlock", "--", registered];
+        const result = yield* executeGitWithStableDiagnostics(operation, cwd, args, {
+          allowNonZeroExit: true,
+        });
+        return { registered, args, result };
+      }).pipe(
+        // Git enumerates siblings before unlocking. A concurrent add can still be writing
+        // its commondir. Recheck our lock reason on each attempt, not just the first.
+        Effect.repeat({
+          ...CONFIG_RETRY,
+          while: (attempt) => attempt !== null && retryableUnlock(attempt.result),
+        }),
+      );
+      if (unlocked === null) continue;
+      const { registered, args, result } = unlocked;
+      if (action === "claimed" && retryableUnlock(result)) {
+        // A failed launch would roll back a claimed worktree that Git now refuses to remove.
+        return yield* Effect.logWarning("could not unlock a claimed worktree", {
+          worktreePath,
+          stderr: result.stderr.trimEnd(),
+        });
+      }
+      if (result.exitCode !== 0) return yield* gitExitError({ operation, cwd, args }, result);
+      if (action === "remove") yield* removeWorktree({ cwd, path: registered, force: true });
+      return;
     }
   });
 
@@ -8971,10 +9173,39 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const fastCheckout =
       checkoutCache !== undefined && options?.fastCheckout === true && sparsePatterns === null;
     const cacheGeneration = fastCheckout ? yield* checkoutCache.currentGeneration : 0;
-    const stockCheckout = executeGitWithStableDiagnostics(
-      "GitVcsDriver.createWorktree",
-      input.cwd,
-      [
+    // A post-checkout hook can propagate its own Git's startup failure after add committed.
+    // An unreadable registration is not evidence that the checkout is absent.
+    const checkoutAbsent = Effect.gen(function* () {
+      const missing = yield* fileSystem.lstat(worktreePath).pipe(
+        Effect.as(false),
+        Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound")),
+      );
+      if (!missing) return false;
+      const commonDir = yield* resolveCommonDir;
+      if (commonDir === null) return false;
+      const physical = yield* physicalWorktreePath(worktreePath);
+      for (const adminDir of yield* worktreeRegistrations(commonDir)) {
+        const registered = yield* registeredWorktreePath(adminDir);
+        if (
+          path.relative(worktreePath, registered) === "" ||
+          path.relative(physical, registered) === ""
+        )
+          return false;
+      }
+      return true;
+    }).pipe(
+      // A sibling add creates its admin directory before writing gitdir. Retry the
+      // inspection, not the checkout, until every registration can be identified.
+      Effect.retry({
+        ...CONFIG_RETRY,
+        while: (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
+      }),
+      Effect.orElseSucceed(() => false),
+    );
+    const addCommand = {
+      operation: "GitVcsDriver.createWorktree",
+      cwd: input.cwd,
+      args: [
         "-c",
         `checkout.workers=${checkoutWorkers}`,
         "worktree",
@@ -8985,8 +9216,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         worktreePath,
         checkoutRef,
       ],
+    };
+    const stockCheckout = executeGitWithStableDiagnostics(
+      addCommand.operation,
+      addCommand.cwd,
+      addCommand.args,
       {
-        fallbackErrorDetail: "git worktree add failed",
+        allowNonZeroExit: true,
         // Large checkouts and post-checkout hooks can legitimately run for many
         // minutes; a fixed deadline kills them and leaves an orphaned worktree.
         timeoutMs: null,
@@ -8995,6 +9231,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         keepLineCallbacksAfterTruncation: true,
         ...(sparsePatterns === null ? checkoutProgressOptions : {}),
       },
+    ).pipe(
+      Effect.repeat({
+        ...CONFIG_RETRY,
+        while: (result) => hostPlatform === "win32" && failedToReadConfig(result) && checkoutAbsent,
+      }),
+      Effect.flatMap((result) =>
+        result.exitCode === 0
+          ? Effect.void
+          : Effect.fail(gitExitError(addCommand, result, "git worktree add failed")),
+      ),
     );
     const sparseCheckout =
       sparsePatterns === null
@@ -9024,7 +9270,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             // so one that carries the lock reason is unlocked first.
             Effect.onError(() =>
               (lockReason
-                ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
+                ? releaseWorktreeRegistration(
+                    input.cwd,
+                    worktreePath,
+                    resolveCommonDir,
+                    lockReason,
+                    "remove",
+                  )
                 : removeWorktree({ cwd: input.cwd, path: worktreePath, force: true })
               ).pipe(Effect.ignore),
             ),
@@ -9067,7 +9319,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ? // A failed hook keeps its worktree, as Git does; only a cancel abandons it.
             (Cause.hasInterrupts(cause)
               ? lockReason
-                ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
+                ? releaseWorktreeRegistration(
+                    input.cwd,
+                    worktreePath,
+                    resolveCommonDir,
+                    lockReason,
+                    "remove",
+                  )
                 : Effect.void
               : Effect.void
             ).pipe(
@@ -9080,15 +9338,36 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             )
           : Effect.void,
       ),
-      Effect.onExit(() =>
-        lockReason
-          ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, false).pipe(
+      Effect.onExit((exit) => {
+        if (!lockReason) return Effect.void;
+        const unlock = releaseWorktreeRegistration(
+          input.cwd,
+          worktreePath,
+          resolveCommonDir,
+          lockReason,
+          claimed && Exit.isSuccess(exit) ? "claimed" : "unlock",
+        );
+        return Exit.isSuccess(exit)
+          ? unlock.pipe(
+              Effect.catchTags({
+                PlatformError: (cause) =>
+                  Effect.fail(
+                    new GitCommandError({
+                      operation: "GitVcsDriver.createWorktree.unlock",
+                      command: "git worktree unlock",
+                      cwd: input.cwd,
+                      detail: "Could not inspect the created worktree's registration.",
+                      cause,
+                    }),
+                  ),
+              }),
+            )
+          : unlock.pipe(
               Effect.catch((cause) =>
                 Effect.logWarning("could not unlock a created worktree", { cause }),
               ),
-            )
-          : Effect.void,
-      ),
+            );
+      }),
     );
 
     yield* updateWorktreeSubmodules(worktreePath, options);

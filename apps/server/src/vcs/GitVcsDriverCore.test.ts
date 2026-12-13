@@ -20,6 +20,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -181,8 +182,10 @@ it.effect("runs background Git in its own lane so user commands never queue behi
       concurrency: "unbounded",
     }).pipe(Effect.forkChild);
 
-    yield* TestClock.adjust("2 seconds");
-    const started = yield* Queue.takeAll(starts);
+    // On Windows the real PATH lookup happens before the spawner sees each command.
+    const started = yield* TestClock.withLive(
+      Queue.takeN(starts, 6).pipe(Effect.timeout("10 seconds")),
+    );
     assert.deepStrictEqual([...started].toSorted(), [
       "background",
       "background",
@@ -191,6 +194,8 @@ it.effect("runs background Git in its own lane so user commands never queue behi
       "foreground",
       "foreground",
     ]);
+    yield* TestClock.withLive(Effect.yieldNow);
+    assert.equal(yield* Queue.size(starts), 0);
     yield* Deferred.succeed(gate, undefined);
     assert.equal((yield* Fiber.join(background)).length, 12);
     assert.equal((yield* Fiber.join(foreground)).length, 4);
@@ -2194,6 +2199,375 @@ describe("rejected git refs", () => {
 });
 
 it.layer(layerTest)("GitVcsDriver core integration", (it) => {
+  const configFailure = (
+    stderr = "fatal: unknown error occurred while reading the configuration files",
+  ) =>
+    ChildProcessSpawner.makeHandle({
+      ...makeNonRepositoryHandle(),
+      stderr: Stream.encodeText(Stream.make(stderr)),
+    });
+
+  const configRaceDriver = (platform: NodeJS.Platform, success?: string, stderr?: string) =>
+    Effect.gen(function* () {
+      let attempts = 0;
+      const spawner = ChildProcessSpawner.make(() =>
+        Effect.sync(() => {
+          attempts++;
+          return attempts === 1 || success === undefined
+            ? configFailure(stderr)
+            : makeSuccessfulHandle(success);
+        }),
+      );
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      return { driver, attempts: () => attempts };
+    });
+
+  it.effect.each(["win32", "linux"] as const)(
+    "handles a config read race on git remote (%s)",
+    (platform) =>
+      Effect.gen(function* () {
+        const { driver, attempts } = yield* configRaceDriver(
+          platform,
+          "origin\n",
+          "warning: unable to access '.git/config': Permission denied",
+        );
+        const read = driver.execute({ operation: "test.remote", cwd: "/repo", args: ["remote"] });
+        if (platform === "win32") {
+          assert.equal((yield* read).stdout, "origin\n");
+          assert.equal(attempts(), 2);
+        } else {
+          assert.equal((yield* Effect.flip(read)).exitCode, 128);
+          assert.equal(attempts(), 1);
+        }
+      }).pipe(TestClock.withLive),
+  );
+
+  it.effect("does not mistake a Windows config read race for an unset key", () =>
+    Effect.gen(function* () {
+      const { driver, attempts } = yield* configRaceDriver("win32", "8\n");
+      assert.equal(yield* driver.readConfigValue("/repo", "checkout.workers"), "8");
+      assert.equal(attempts(), 2);
+    }).pipe(TestClock.withLive),
+  );
+
+  it.effect("reports an exhausted Windows config read race instead of returning null", () =>
+    Effect.gen(function* () {
+      const { driver, attempts } = yield* configRaceDriver("win32");
+      const error = yield* Effect.flip(driver.readConfigValue("/repo", "checkout.workers"));
+      assert.equal(error.exitCode, 128);
+      assert.equal(attempts(), 11);
+    }).pipe(TestClock.withLive),
+  );
+
+  it.effect("does not replay a branch rename on a Windows config read race", () =>
+    Effect.gen(function* () {
+      const { driver, attempts } = yield* configRaceDriver("win32");
+      const error = yield* Effect.flip(
+        driver.execute({
+          cwd: "/repo",
+          operation: "GitVcsDriver.renameBranch",
+          args: ["branch", "-m", "--", "old", "new"],
+        }),
+      );
+      assert.equal(error.exitCode, 128);
+      assert.equal(attempts(), 1);
+    }).pipe(TestClock.withLive),
+  );
+
+  it.effect.each([
+    { name: "typed config", args: ["config", "--type=path", "--get", "core.attributesFile"] },
+    {
+      name: "implicit typed read",
+      args: ["config", "--type=bool", "--default=false", "core.sparseCheckout"],
+    },
+    {
+      name: "local path",
+      args: [
+        "config",
+        "--local",
+        "--path",
+        "--default",
+        "fallback",
+        "--get",
+        "core.attributesFile",
+      ],
+    },
+    { name: "all integers", args: ["config", "--int", "--get-all", "checkout.workers"] },
+    { name: "boolean regexp", args: ["config", "--bool", "--get-regexp", "^core\\."] },
+    { name: "tracking write", args: ["branch", "--set-upstream-to=origin/main", "--", "topic"] },
+    {
+      name: "separate tracking ref",
+      args: ["branch", "--set-upstream-to", "origin/main", "--", "topic"],
+    },
+  ])("recovers a Windows config retry for $name", ({ args }) =>
+    Effect.gen(function* () {
+      const { driver, attempts } = yield* configRaceDriver("win32", "configured\n");
+      const result = yield* driver.execute({
+        operation: "test.git",
+        cwd: "/repo",
+        args,
+        allowNonZeroExit: true,
+      });
+      assert.equal(result.exitCode, 0);
+      assert.equal(result.stdout, "configured\n");
+      assert.equal(attempts(), 2);
+    }).pipe(TestClock.withLive),
+  );
+
+  it.effect.each([
+    {
+      name: "unknown config flag",
+      args: ["config", "--type=path", "--get", "--edit", "core.attributesFile"],
+    },
+    { name: "branch creation", args: ["branch", "--no-track", "--", "topic", "main"] },
+    { name: "unowned unlock", args: ["worktree", "unlock", "--", "/repo/topic"] },
+  ])("excludes $name from a Windows config retry", ({ args }) =>
+    Effect.gen(function* () {
+      const { driver, attempts } = yield* configRaceDriver("win32", "");
+      const result = yield* driver.execute({
+        operation: "test.git",
+        cwd: "/repo",
+        args,
+        allowNonZeroExit: true,
+      });
+      assert.equal(result.exitCode, 128);
+      assert.equal(attempts(), 1);
+    }).pipe(TestClock.withLive),
+  );
+
+  it.effect("preserves the ref snapshot error detail on config retry exhaustion", () =>
+    Effect.gen(function* () {
+      const cwd = yield* makeTmpDir();
+      let attempts = 0;
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          if (!ChildProcess.isStandardCommand(command)) return assert.fail("Expected git");
+          const args = command.args.map(String);
+          if (args.includes("--git-common-dir")) return makeSuccessfulHandle(`.git\n${cwd}\n`);
+          if (args.includes("for-each-ref")) {
+            attempts++;
+            return configFailure();
+          }
+          return makeSuccessfulHandle("");
+        }),
+      );
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const error = yield* Effect.flip(driver.listRefs({ cwd }));
+      assert.equal(attempts, 11);
+      assert.equal(error.detail, "Git ref snapshot enumeration failed.");
+    }).pipe(TestClock.withLive),
+  );
+
+  it.effect.each([
+    "none",
+    "target",
+    "registration",
+    "registering sibling",
+    "registering target",
+    "empty gitdir",
+    "malformed gitdir",
+    "junction parent",
+  ] as const)(
+    "handles a Windows config read race on worktree add with leftover state: %s",
+    (state) =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const alias = path.join(cwd, "alias");
+        const physical = path.join(cwd, "physical");
+        if (state === "junction parent") {
+          yield* fs.makeDirectory(physical);
+          NodeFS.symlinkSync(physical, alias, "junction");
+        }
+        const target =
+          state === "junction parent"
+            ? path.join(alias, "missing", "topic")
+            : path.join(cwd, "topic");
+        const admin = path.join(cwd, ".git", "worktrees", "topic1");
+        const gitdir = path.join(admin, "gitdir");
+        const register = (checkout: string) =>
+          fs.writeFileString(gitdir, path.relative(admin, path.join(checkout, ".git")) + "\n");
+        let attempts = 0;
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (!ChildProcess.isStandardCommand(command)) return yield* Effect.die("Expected git");
+            const args = command.args.map(String);
+            if (args.includes("--git-common-dir")) return makeSuccessfulHandle(".git\n");
+            if (args.includes("worktree") && args.includes("add") && ++attempts === 1) {
+              if (state === "target") yield* fs.makeDirectory(target);
+              if (state !== "none" && state !== "target")
+                yield* fs.makeDirectory(admin, { recursive: true });
+              if (state === "registration") yield* register(target);
+              if (state === "empty gitdir") yield* fs.writeFileString(gitdir, "");
+              if (state === "malformed gitdir")
+                yield* fs.writeFileString(gitdir, "not-a-backlink\n");
+              if (state === "junction parent")
+                yield* fs.writeFileString(gitdir, path.join(physical, "missing", "topic", ".git"));
+              return configFailure();
+            }
+            return makeSuccessfulHandle("");
+          }).pipe(Effect.orDie),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            // Finish a concurrent registration only after its first gitdir read saw ENOENT.
+            readFileString: (file, ...options) =>
+              fs
+                .readFileString(file, ...options)
+                .pipe(
+                  Effect.tapError(() =>
+                    file === gitdir && state.startsWith("registering")
+                      ? register(state === "registering sibling" ? path.join(cwd, "other") : target)
+                      : Effect.void,
+                  ),
+                ),
+          }),
+        );
+        const create = driver.createWorktree({ cwd, path: target, refName: "topic" });
+        if (state === "none" || state === "registering sibling") {
+          assert.equal((yield* create).worktree.path, target);
+          assert.equal(attempts, 2);
+        } else {
+          const error = yield* Effect.flip(create);
+          assert.equal(error.detail, "git worktree add failed");
+          assert.equal(error.exitCode, 128);
+          assert.equal(attempts, 1);
+        }
+      }).pipe(TestClock.withLive),
+  );
+
+  it.effect.each([
+    "owned",
+    "replaced",
+    "config failure then replaced",
+    "bare commondir",
+    "unreadable sibling",
+    "unreadable own lock",
+    "exhausted after claim",
+  ] as const)(
+    "rechecks a Windows worktree lock after an incomplete sibling registration (%s)",
+    (lock) =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const target = path.join(cwd, "topic");
+        const admin = path.join(cwd, ".git", "worktrees", "topic");
+        const locked = path.join(admin, "locked");
+        const sibling = path.join(cwd, ".git", "worktrees", "aaa-sibling");
+        const denied = lock === "unreadable sibling" ? path.join(sibling, "locked") : locked;
+        const commondir = "fatal: failed to read .git/worktrees/sibling/commondir: No error";
+        const config = "fatal: unknown error occurred while reading the configuration files";
+        const replacement = lock === "replaced" || lock === "config failure then replaced";
+        const claims: string[] = [];
+        const warnings: string[] = [];
+        const logger = Logger.make(({ logLevel, message }) => {
+          if (logLevel === "Warn") warnings.push(JSON.stringify(message));
+        });
+        if (lock === "unreadable sibling") {
+          yield* fs.makeDirectory(sibling, { recursive: true });
+          yield* fs.writeFileString(path.join(sibling, "gitdir"), path.join(cwd, "other", ".git"));
+        }
+        let unlocks = 0;
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (!ChildProcess.isStandardCommand(command)) return yield* Effect.die("Expected git");
+            const args = command.args.map(String);
+            if (args.includes("--git-common-dir")) return makeSuccessfulHandle(".git\n");
+            if (args.includes("worktree") && args.includes("add")) {
+              if (args.includes("-h")) return makeSuccessfulHandle("--reason");
+              yield* fs.makeDirectory(admin, { recursive: true });
+              yield* fs.writeFileString(locked, args[args.indexOf("--reason") + 1]!);
+              yield* fs.writeFileString(path.join(admin, "gitdir"), path.join(target, ".git"));
+            }
+            if (args[0] === "worktree" && args[1] === "unlock") {
+              assert.equal(args.at(-1), target);
+              unlocks++;
+              if (lock === "exhausted after claim")
+                return configFailure(unlocks % 2 === 1 ? config : commondir);
+              if (unlocks === 1 && !lock.startsWith("unreadable")) {
+                if (replacement) yield* fs.writeFileString(locked, "user-kept");
+                if (lock === "config failure then replaced") return configFailure(config);
+                return configFailure(
+                  lock === "bare commondir" ? commondir.replace(".git/", "") : commondir,
+                );
+              }
+              yield* fs.remove(locked);
+            }
+            return makeSuccessfulHandle("");
+          }).pipe(Effect.orDie),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readDirectory: (dir, options) =>
+              fs.readDirectory(dir, options).pipe(Effect.map((entries) => entries.toSorted())),
+            readFileString: (file, ...options) =>
+              lock.startsWith("unreadable") && file === denied
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "readFileString",
+                      pathOrDescriptor: file,
+                    }),
+                  )
+                : fs.readFileString(file, ...options),
+          }),
+        );
+        const create = driver
+          .createWorktree(
+            { cwd, path: target, refName: "main", newRefName: "topic" },
+            {
+              progress: {
+                onWorktreeClaimed: (claim) =>
+                  Effect.sync(() => {
+                    claims.push(claim);
+                  }),
+              },
+            },
+          )
+          .pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+        if (lock === "unreadable own lock") {
+          assert.equal(
+            (yield* Effect.flip(create)).operation,
+            "GitVcsDriver.createWorktree.unlock",
+          );
+          assert.equal(unlocks, 0);
+          return;
+        }
+        assert.equal((yield* create).worktree.path, target);
+        assert.deepEqual(claims, [target]);
+        if (replacement) {
+          assert.equal(unlocks, 1);
+          assert.equal(yield* fs.readFileString(locked), "user-kept");
+        } else if (lock === "exhausted after claim") {
+          assert.equal(unlocks, 11);
+          assert.isTrue(yield* fs.exists(locked));
+          assert.isTrue(
+            warnings.some(
+              (warning) => warning.includes(JSON.stringify(target)) && warning.includes(config),
+            ),
+          );
+        } else {
+          assert.equal(unlocks, lock === "unreadable sibling" ? 1 : 2);
+          assert.isFalse(yield* fs.exists(locked));
+        }
+      }).pipe(TestClock.withLive),
+  );
+
   // regression: #26577 a timed-out git that outlives its timeout holds a process permit
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "kills a timed-out git command that ignores SIGTERM",
@@ -2423,7 +2797,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               operation: "GitVcsDriver.test.sshRefusal",
               cwd,
               args: ["fetch", "origin"],
-              env: { LC_ALL: "C", GIT_SSH_COMMAND: fakeSsh },
+              env: { LC_ALL: "C", GIT_SSH_COMMAND: `'${fakeSsh.replaceAll("'", `'\\''`)}'` },
             })
             .pipe(Effect.flip);
 
@@ -5745,11 +6119,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect("commits selected files from a nested project directory", () =>
+    const commitFromNestedProject = (repoName: string) =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
-        // A root basename ending in whitespace catches a root lookup that trims Git's output.
-        const cwd = path.join(yield* makeTmpDir(), "repo ");
+        const cwd = path.join(yield* makeTmpDir(), repoName);
         yield* (yield* FileSystem.FileSystem).makeDirectory(cwd);
         yield* initRepoWithCommit(cwd);
         yield* writeTextFile(cwd, "nested/tracked.txt", "one\n");
@@ -5768,8 +6141,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           { path: "nested/tracked.txt", insertions: 1, deletions: 0 },
           { path: "README.md", insertions: 1, deletions: 0 },
         ]);
-        // The root is what the paths above are relative to, not the nested cwd, and it keeps
-        // the trailing space so the resolved editor target is the file that exists.
+        // The paths are relative to the root, not the nested cwd. Never trim the root.
         assert.equal(status.workingTree.rootPath, NodeFS.realpathSync.native(cwd));
         assert.equal(
           NodeFS.existsSync(path.join(status.workingTree.rootPath!, "nested", "new.txt")),
@@ -5779,7 +6151,16 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           stage: { filePaths: ["nested/new.txt", "nested/tracked.txt"] },
         });
         assert.equal(yield* git(cwd, ["status", "--porcelain"]), "M README.md");
-      }),
+      });
+
+    it.effect("resolves the working tree root from a nested project", () =>
+      commitFromNestedProject("repo"),
+    );
+
+    // Windows cannot start a process with a trailing space in its working directory.
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "commits selected files from a nested project directory",
+      () => commitFromNestedProject("repo "),
     );
 
     it.effect("reports default-branch delta separately from upstream delta", () =>
@@ -6126,16 +6507,15 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.notEqual(yield* snapshot, fetched);
 
         const head = yield* git(cwd, ["rev-parse", "HEAD"]);
-        yield* driver.execute({
-          operation: "GitVcsDriver.test.git",
+        const packed = Array.from(
+          { length: 16_000 },
+          (_, index) => `${head} refs/heads/snapshot-${String(index).padStart(5, "0")}\n`,
+        );
+        yield* writeTextFile(
           cwd,
-          args: ["update-ref", "--stdin"],
-          stdin: Array.from(
-            { length: 16_000 },
-            (_, index) => `create refs/heads/snapshot-${String(index).padStart(5, "0")} ${head}\n`,
-          ).join(""),
-        });
-        yield* git(cwd, ["pack-refs", "--all"]);
+          ".git/packed-refs",
+          "# pack-refs with: sorted \n" + packed.join(""),
+        );
         const large = yield* snapshot;
         assert.isNotNull(large);
         assert.isAbove(Buffer.byteLength(large ?? "", "utf8"), 1_000_000);
@@ -6821,13 +7201,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const driver = yield* GitVcsDriver.GitVcsDriver;
           const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "cancelled ü");
           const hookPath = path.join(repo, ".git/hooks/post-checkout");
-          const connected = Promise.withResolvers<void>();
+          const connected = Promise.withResolvers<NodeNet.Socket>();
           const sockets = new Set<NodeNet.Socket>();
           const server = yield* Effect.acquireRelease(
             Effect.sync(() =>
               NodeNet.createServer((socket) => {
                 sockets.add(socket);
-                connected.resolve();
+                connected.resolve(socket);
               }),
             ),
             (server) =>
@@ -6866,6 +7246,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             newRefName: "t3/cancel",
           };
           const worktrees = git(cwd, ["worktree", "list", "--porcelain"]);
+          const listedPath = worktreePath.replaceAll(NodePath.sep, "/");
 
           const cancelled = yield* driver
             .createWorktree(input, {
@@ -6877,12 +7258,16 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             })
             .pipe(Effect.forkChild);
           yield* Deferred.await(hookStarted);
-          yield* Effect.promise(() => connected.promise);
-          assert.include(yield* worktrees, worktreePath);
+          const hookSocket = yield* Effect.promise(() => connected.promise);
+          assert.include(yield* worktrees, listedPath);
+          // Killing the blocked hook on Windows can reset its connection instead of sending EOF.
+          hookSocket.once("error", (error: NodeJS.ErrnoException) => {
+            if (error.code !== "ECONNRESET") throw error;
+          });
           yield* Fiber.interrupt(cancelled);
 
           assert.equal(claims, 0);
-          assert.notInclude(yield* worktrees, worktreePath);
+          assert.notInclude(yield* worktrees, listedPath);
           assert.equal(yield* git(cwd, ["branch", "--list", "t3/cancel"]), "");
           assert.isFalse(yield* fs.exists(worktreePath));
 
@@ -6896,7 +7281,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             .pipe(Effect.forkChild);
           yield* Deferred.await(claimed);
           yield* Fiber.interrupt(retry);
-          assert.include(yield* worktrees, worktreePath);
+          assert.include(yield* worktrees, listedPath);
           assert.notInclude(yield* worktrees, "locked");
           assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "t3/cancel");
         }),
@@ -7129,6 +7514,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             }),
           { concurrency: "unbounded" },
         );
+        const fs = yield* FileSystem.FileSystem;
+        const registrations = path.join(cwd, ".git", "worktrees");
+        const entries = yield* fs.readDirectory(registrations);
+        assert.lengthOf(entries, branches.length);
+        for (const entry of entries) {
+          assert.isFalse(yield* fs.exists(path.join(registrations, entry, "locked")), entry);
+        }
         // Launches rename their temporary branch from inside the new worktree.
         yield* Effect.forEach(
           branches,
@@ -7151,7 +7543,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             `refs/remotes/origin/${initialBranch}`,
           );
         }
-      }),
+      }).pipe(TestClock.withLive),
     );
 
     it.effect("gives parallel renames to one generated name distinct branches", () =>
@@ -7847,7 +8239,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* driver.removeWorktree({ cwd: worktreePath, path: worktreePath, force: true });
 
         assert.isFalse(NodeFS.existsSync(worktreePath));
-        assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+        assert.notInclude(
+          yield* git(cwd, ["worktree", "list", "--porcelain"]),
+          worktreePath.replaceAll(NodePath.sep, "/"),
+        );
       }),
     );
 
@@ -7873,7 +8268,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
 
         assert.isTrue(Result.isFailure(result));
         assert.isTrue(NodeFS.existsSync(pathService.join(worktreePath, ".git")));
-        assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+        assert.include(
+          yield* git(cwd, ["worktree", "list", "--porcelain"]),
+          worktreePath.replaceAll(NodePath.sep, "/"),
+        );
       }),
     );
 
