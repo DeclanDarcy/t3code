@@ -82,17 +82,20 @@ const pendingAgentRequestMethods = new Map<string, string>();
 // write atomic so a reader never sees a truncated file.
 function writeStatus(failure?: unknown): void {
   const temporaryStatusPath = `${replayStatusPath}.${process.pid}.tmp`;
-  NodeFS.writeFileSync(
-    temporaryStatusPath,
-    JSON.stringify({
-      scenario: transcript.scenario,
-      cursor,
-      total: transcript.entries.length,
-      ...(failure === undefined ? {} : { failure }),
-    }),
-    "utf8",
-  );
-  NodeFS.renameSync(temporaryStatusPath, replayStatusPath);
+  const status = JSON.stringify({
+    scenario: transcript.scenario,
+    cursor,
+    total: transcript.entries.length,
+    ...(failure === undefined ? {} : { failure }),
+  });
+  try {
+    NodeFS.writeFileSync(temporaryStatusPath, status, "utf8");
+    NodeFS.renameSync(temporaryStatusPath, replayStatusPath);
+  } catch (cause) {
+    // Concurrent Windows renames can fail. The client still needs its JSON-RPC reply.
+    process.stderr.write(`Failed to write ACP replay status: ${String(cause)}\n`);
+    process.exitCode = 1;
+  }
 }
 
 function stableStringify(value: unknown): string {
