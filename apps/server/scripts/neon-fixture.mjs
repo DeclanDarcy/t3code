@@ -48,10 +48,10 @@ const configOptions = [
 const tools = ["read_file", "write_file", "edit_file"];
 if (agent === "orchestration-optimizer") tools.push("update_steps", "search_web");
 const sessions = new Map();
-const steer = Promise.withResolvers();
+const releaseMetadata = Promise.withResolvers();
 const server = NodeHttp.createServer(async (req, res) => {
-  if (req.url === "/release-steer") {
-    steer.resolve();
+  if (req.url === "/release-metadata") {
+    releaseMetadata.resolve();
     res.end();
     return;
   }
@@ -76,12 +76,35 @@ const server = NodeHttp.createServer(async (req, res) => {
   const scenario = mode();
   const attempts = ++session.attempts;
   record({ method: "metadata/request", sessionId });
-  if (scenario.startsWith("steer-")) {
-    ready(sessionId);
-    await steer.promise;
+  if (scenario === "cancel-error") {
+    send({
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "first-tool",
+          title: "Read file",
+          kind: "read",
+          status: "in_progress",
+        },
+      },
+    });
+  } else if (scenario === "pending-request") {
+    ask(sessionId);
+  } else if (scenario.startsWith("steer-") || scenario === "stop-refuse") ready(sessionId);
+  if (
+    ["steer-pass", "steer-refuse", "cancel-error", "pending-request", "stop-refuse"].includes(
+      scenario,
+    )
+  ) {
+    await releaseMetadata.promise;
     record({ method: "metadata/released" });
-  }
-  if (scenario === "steer-refuse" || scenario === "fast-reply") {
+    if (scenario !== "steer-pass") {
+      res.writeHead(500).end("{}");
+      return;
+    }
+  } else if (scenario === "fast-reply") {
     res.writeHead(500).end("{}");
     return;
   }
@@ -180,25 +203,39 @@ if (log) {
   record({ port });
 }
 const line = (message) => "I1212 00:00:00.000000 123 session_handlers.go:33] " + message + "\r\n";
-const answer = (id, result, error) =>
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result, error }) + "\n");
+const send = (message) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+const answer = (id, result, error) => send({ id, result, error });
 const ready = (sessionId) =>
-  process.stdout.write(
-    JSON.stringify({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: {
-        sessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: "ready" },
-        },
+  send({
+    method: "session/update",
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "ready" },
       },
-    }) + "\n",
-  );
+    },
+  });
+const ask = (sessionId) =>
+  send({
+    id: "fixture-question",
+    method: "elicitation/create",
+    params: {
+      sessionId,
+      mode: "form",
+      message: "Choose a color",
+      requestedSchema: {
+        type: "object",
+        properties: { color: { type: "string", enum: ["Red", "Blue"] } },
+        required: ["color"],
+      },
+    },
+  });
 const input = NodeReadline.createInterface({ input: process.stdin });
 for await (const raw of input) {
   const { id, method, params } = JSON.parse(raw);
+  if (method === undefined) continue;
   const scenario = mode();
   record({
     method,
@@ -310,7 +347,12 @@ for await (const raw of input) {
     if (scenario === "interrupt") process.exit(0);
     const session = sessions.get(params.sessionId);
     if (session?.held !== undefined) {
-      answer(session.held, { stopReason: "cancelled" });
+      if (scenario === "cancel-error") {
+        answer(session.held, undefined, { code: -32800, message: "Request cancelled" });
+      } else {
+        answer(session.held, { stopReason: "cancelled" });
+        if (scenario === "stop-refuse") ask(params.sessionId);
+      }
       delete session.held;
     }
   } else if (method === "session/set_config_option") answer(id, { configOptions });

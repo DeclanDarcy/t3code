@@ -11613,10 +11613,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   // An agent that answered with an error may still finish tools it started,
                   // never pending ones. A local refusal is not an answer from the agent.
                   // orchestration-bridge seam
-                  const agentAnswered =
-                    Result.isSuccess(error) &&
-                    error.success._tag === "AcpRequestError" &&
-                    Neon.retryable(error.success);
+                  const requestError =
+                    Result.isSuccess(error) && error.success._tag === "AcpRequestError";
+                  const localRefusal = requestError && !Neon.retryable(error.success);
+                  // Otherwise clearTerminatedBackgroundWork cancels the requests below.
+                  if (interrupted && localRefusal) yield* cancelPendingRuntimeRequests();
+                  const agentAnswered = requestError && !localRefusal;
                   if (!interrupted) {
                     yield* terminalizeOpenForegroundTools(context, "failed", {
                       unstartedOnly: agentAnswered,

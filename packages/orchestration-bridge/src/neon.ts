@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -151,6 +152,8 @@ export const instance = Effect.fn("OrchestrationBridge.neonInstance")(function* 
   const store = Option.getOrUndefined(projection);
   const classify = makeClassifier(state, store?.getThreadShell, "activation");
   const classifyFork = makeClassifier(state, store?.findThread, "fork");
+  // Idle close and runtime replacement can reopen the same native session.
+  const refusals = new Map<string, AcpRequestError>();
 
   const spawn = Effect.fn("OrchestrationBridge.spawn")(function* (input: {
     readonly cwd: string;
@@ -170,7 +173,7 @@ export const instance = Effect.fn("OrchestrationBridge.neonInstance")(function* 
       yield* check(spec, [...(input.additionalDirectories ?? []), ...(input.extraRoots ?? [])]);
       yield* checked(() => prepareLog(log));
     }
-    return { spec, profile, thread, log, check, classify, classifyFork, supportsAppend };
+    return { spec, profile, thread, log, check, classify, classifyFork, supportsAppend, refusals };
   });
   return {
     spawn,
@@ -327,21 +330,18 @@ export const forkGuard = Effect.fn("OrchestrationBridge.forkGuard")(function* (
 type Client = AcpClient["Service"];
 type Agent = Client["agent"];
 type SessionCheck =
-  | { state: "pending"; request: Parameters<typeof verify>[3] }
-  | { state: "verifying"; decision: Deferred.Deferred<void, AcpError> }
-  | { state: "refused"; error: AcpRequestError };
+  | { state: "pending"; inspect: Effect.Effect<void, AcpRequestError> }
+  | { state: "verifying"; decision: Deferred.Deferred<void, AcpError> };
 
 export function guardClient(options: object) {
   return (client: Client): Client => {
     const current = binding(options);
-    if (!current?.spec) return client;
-    const { spec, log, profile, check } = current;
+    if (!current) return client;
+    const { spec, log, profile, check, refusals } = current;
     const agent = client.agent;
     let sequence = 0;
-    // Passed sessions need no entry. A refusal survives subsequent activations of the same id.
+    // Only undecided checks belong to this runtime's log and request sequence.
     const sessions = new Map<string, SessionCheck>();
-    const verifySession = (request: Parameters<typeof verify>[3]) =>
-      checked((signal) => verify(log, profile, spec, request, signal));
     const initialize: Agent["initialize"] = (input) =>
       agent.initialize(input).pipe(
         Effect.tap((result) => {
@@ -357,6 +357,7 @@ export function guardClient(options: object) {
       );
     const open = <
       P extends {
+        readonly sessionId?: string;
         readonly additionalDirectories?: readonly string[] | null;
         readonly _meta?: unknown;
       },
@@ -367,6 +368,10 @@ export function guardClient(options: object) {
       id: (request: P, result: R) => string,
     ) =>
       Effect.fn("OrchestrationBridge.open")(function* (request: P) {
+        const refusal =
+          request.sessionId === undefined ? undefined : refusals.get(request.sessionId);
+        if (refusal) return yield* refusal;
+        if (!spec) return yield* send(request);
         const append = yield* check(spec, request.additionalDirectories ?? []);
         const { _meta: _ignored, ...payload } = request;
         const sessionRequest =
@@ -377,11 +382,11 @@ export function guardClient(options: object) {
         const response = yield* send(sessionRequest as P);
         const sessionId = id(request, response);
         const segment = { method, sequence: ordinal, sessionId };
+        const inspect = checked((signal) => verify(log, profile, spec, segment, signal));
         if (method === "new") {
-          if (!sessions.has(sessionId))
-            sessions.set(sessionId, { state: "pending", request: segment });
+          if (!sessions.has(sessionId)) sessions.set(sessionId, { state: "pending", inspect });
         } else {
-          yield* verifySession(segment);
+          yield* inspect;
           if (sessions.get(sessionId)?.state === "pending") sessions.delete(sessionId);
         }
         return response;
@@ -391,9 +396,10 @@ export function guardClient(options: object) {
         Effect.gen(function* () {
           const { sessionId } = input;
           const outgoing = yield* AcpOutgoingQueued;
+          const refusal = refusals.get(sessionId);
+          if (refusal) return yield* refusal;
           const session = sessions.get(sessionId);
           if (!session) return yield* restore(agent.prompt(input));
-          if (session.state === "refused") return yield* session.error;
           if (session.state === "verifying") {
             yield* restore(Deferred.await(session.decision));
             return yield* restore(agent.prompt(input));
@@ -403,45 +409,48 @@ export function guardClient(options: object) {
           const decision = Deferred.makeUnsafe<void, AcpError>();
           sessions.set(sessionId, { state: "verifying", decision });
           const inspect = Deferred.await(queued).pipe(
-            Effect.andThen(verifySession(session.request)),
+            Effect.andThen(session.inspect),
             Effect.onExit((exit) =>
               Effect.gen(function* () {
-                if (Exit.isSuccess(exit)) {
-                  sessions.delete(sessionId);
-                } else {
-                  const refusal = Exit.findErrorOption(exit);
-                  if (Option.isNone(refusal)) return;
-                  sessions.set(sessionId, { state: "refused", error: refusal.value });
+                if (Exit.isFailure(exit)) {
+                  const error = Exit.findErrorOption(exit);
+                  if (Option.isNone(error)) return;
+                  refusals.set(sessionId, error.value);
                   yield* agent.cancel({ sessionId }).pipe(Effect.ignore);
                 }
+                sessions.delete(sessionId);
                 yield* Deferred.done(decision, exit);
               }),
             ),
           );
           // Hold even a fast reply, but abort the check if the transport dies.
           const send = agent.prompt(input).pipe(Effect.provideService(AcpOutgoingQueued, queued));
-          const [response] = yield* restore(Effect.all([send, inspect], { concurrency: 2 })).pipe(
-            Effect.onError((cause) =>
-              Effect.suspend(() => {
-                if (sessions.get(sessionId)?.state !== "verifying") return Effect.void;
-                sessions.set(sessionId, session);
-                return Deferred.failCause(decision, cause);
-              }),
-            ),
+          const result = yield* Effect.exit(
+            restore(Effect.all([send, inspect], { concurrency: 2 })),
           );
-          return response;
+          if (Exit.isSuccess(result)) return result.value[0];
+          // The agent can reject the prompt in response to the refusal's cancel.
+          const latched = refusals.get(sessionId);
+          const cause = latched ? Cause.fail(latched) : result.cause;
+          if (sessions.get(sessionId)?.state === "verifying") {
+            sessions.set(sessionId, session);
+            yield* Deferred.failCause(decision, cause);
+          }
+          return yield* Effect.failCause(cause);
         }),
       );
     return {
       ...client,
       agent: {
         ...agent,
-        initialize,
+        initialize: spec ? initialize : agent.initialize,
         prompt,
-        createSession: open("new", agent.createSession, (_, result) => result.sessionId),
+        createSession: spec
+          ? open("new", agent.createSession, (_, result) => result.sessionId)
+          : agent.createSession,
         loadSession: open("load", agent.loadSession, (input) => input.sessionId),
         resumeSession: open("resume", agent.resumeSession, (input) => input.sessionId),
-        forkSession: () => Effect.fail(launchFailure("fork refused")),
+        forkSession: spec ? () => Effect.fail(launchFailure("fork refused")) : agent.forkSession,
       },
     };
   };

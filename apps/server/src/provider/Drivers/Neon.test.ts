@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeURL from "node:url";
 import * as PlatformCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
@@ -36,9 +37,12 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import { FetchHttpClient, HttpBody, HttpClient } from "effect/http";
+import { HttpBody, HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -234,7 +238,8 @@ const paths = Effect.fn("test.neonPaths")(function* (policy = "normal") {
         return yield* response.text;
       }).pipe(
         Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-        Effect.provide(FetchHttpClient.layer),
+        // Fetch rejects some ports Windows assigns to loopback fixtures, including 6000.
+        Effect.provide(NodeHttpClient.layerNodeHttp),
       ),
   };
 });
@@ -455,10 +460,7 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
         ...(initialNativeThreadId ? { initialNativeThreadId } : {}),
       });
       const providerThread = yield* session.ensureThread(input);
-      const turn = Effect.fn("test.neonTurn")(function* (
-        target: OrchestrationV2ProviderThread = providerThread,
-        action?: "interrupt" | "steer",
-      ) {
+      const start = Effect.fn("test.neonStart")(function* (target: OrchestrationV2ProviderThread) {
         yield* mcp.set({
           environmentId: EnvironmentId.make("local"),
           threadId,
@@ -476,7 +478,7 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
           sizeBytes: 8,
         });
         put(host.resolveAttachmentPath(attachment)!, "%PDF-1.7");
-        let sub = yield* session.subscribeEvents!;
+        const sub = yield* session.subscribeEvents!;
         const run = serial();
         yield* session.startTurn({
           ...input,
@@ -495,6 +497,15 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
             attachments: [attachment],
           },
         });
+        return { sub, run };
+      });
+      const turn = Effect.fn("test.neonTurn")(function* (
+        target: OrchestrationV2ProviderThread = providerThread,
+        action?: "interrupt" | "steer",
+      ) {
+        const startedTurn = yield* start(target);
+        const { run } = startedTurn;
+        let { sub } = startedTurn;
         if (action) {
           const started = yield* sub.events.pipe(
             Stream.filter(
@@ -524,7 +535,7 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
               },
             });
             expect(p.prompts()).toHaveLength(1);
-            yield* p.fixtureRequest("release-steer");
+            yield* p.fixtureRequest("release-metadata");
           } else {
             const gone = yield* session.subscribeEvents!;
             const cancelled = yield* session
@@ -561,7 +572,7 @@ const setup = Effect.fn("test.neonSetup")(function* (p: Paths) {
         if (terminal.status === "failed") return yield* Effect.fail(terminal.failure.message);
         expect(terminal.status).toBe("completed");
       });
-      return { session, providerThread, turn, close: manager.close(providerSessionId) };
+      return { session, providerThread, start, turn, close: manager.close(providerSessionId) };
     });
     return {
       cwd,
@@ -1081,6 +1092,189 @@ it.live.each(
       expect(h.prompts()).toHaveLength(version ? 0 : 1);
       expect(h.cancels()).toHaveLength(version ? 0 : 1);
       expect(JSON.stringify(h.events())).not.toContain("NF_PRIVATE_RESPONSE_MARKER");
+    }),
+  ),
+);
+
+it.live("TF7: a refused id stays refused after close and reopen", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const lane = yield* h.create();
+      h.mode("fallback");
+      const first = yield* lane.open();
+      const id = first.providerThread.nativeThreadRef!.nativeId!;
+      const refusal = yield* rejected(first.turn(), check + "agent not applied");
+      yield* first.close;
+      h.mode("normal");
+      yield* rejected(lane.open(id), refusal);
+      expect(h.spawns()).toHaveLength(2);
+      expect(h.opens().map((e) => e.method)).toEqual(["session/new"]);
+      const other = yield* lane.open();
+      yield* rejected(
+        other.session.readThreadSnapshot({
+          providerThread: {
+            ...other.providerThread,
+            nativeThreadRef: first.providerThread.nativeThreadRef,
+          },
+        }),
+        refusal,
+      );
+      expect(h.opens().map((e) => e.method)).toEqual(["session/new", "session/new"]);
+      expect(h.prompts().map((e) => e.sessionId)).toEqual([id]);
+      expect(h.cancels().map((e) => e.sessionId)).toEqual([id]);
+    }),
+  ),
+);
+
+const openObservedPrompt = Effect.fn("test.neonObservedPrompt")(function* (
+  h: Harness,
+  mode: "cancel-error" | "stop-refuse",
+) {
+  const lane = yield* h.create();
+  h.mode(mode);
+  const sending = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+  const reply = Deferred.await(sending).pipe(Effect.flatMap(Fiber.await));
+  const guard = Neon.guardClient;
+  // Keep the refusal finalizer inside cancel until the real prompt RPC has answered.
+  const spy = vi.spyOn(Neon, "guardClient").mockImplementationOnce(
+    (options) => (client) =>
+      guard(options)({
+        ...client,
+        agent: {
+          ...client.agent,
+          prompt: (input) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(sending, yield* Effect.fiber);
+              return yield* client.agent.prompt(input);
+            }),
+          cancel: (input) => client.agent.cancel(input).pipe(Effect.tap(() => reply)),
+        },
+      }),
+  );
+  const opened = yield* lane.open().pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+  return { ...opened, reply };
+});
+
+it.live("TF7: a refusal wins over -32800 on cancel and fails a running tool", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const { start, providerThread, reply } = yield* openObservedPrompt(h, "cancel-error");
+      const { sub } = yield* start(providerThread);
+      const statuses: string[] = [];
+      const terminal = yield* sub.events.pipe(
+        Stream.tap((e) => {
+          if (e.type !== "turn_item.updated" || e.turnItem.nativeItemRef?.nativeId !== "first-tool")
+            return Effect.void;
+          statuses.push(e.turnItem.status);
+          return e.turnItem.status === "running"
+            ? h.fixtureRequest("release-metadata")
+            : Effect.void;
+        }),
+        Stream.filter((e) => e.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+        Effect.ensuring(sub.close),
+      );
+      expect(Option.getOrThrow(Exit.findErrorOption(yield* reply))).toMatchObject({
+        _tag: "AcpRequestError",
+        code: -32800,
+      });
+      expect(terminal).toMatchObject({
+        status: "failed",
+        failure: { message: check + "evidence unreadable" },
+      });
+      expect(statuses).toEqual(["running", "failed"]);
+      expect(h.prompts()).toHaveLength(1);
+      expect(h.cancels()).toHaveLength(1);
+    }),
+  ),
+);
+
+const refusePendingRequest = Effect.fn("test.neonRefusePendingRequest")(function* (
+  h: Harness,
+  sub: ProviderAdapter.ProviderAdapterV2EventSubscription,
+) {
+  const events = yield* sub.events.pipe(
+    Stream.tap((e) =>
+      e.type === "runtime_request.updated" && e.runtimeRequest.status === "pending"
+        ? h.fixtureRequest("release-metadata")
+        : Effect.void,
+    ),
+    Stream.takeUntil((e) => e.type === "turn.terminal"),
+    Stream.runCollect,
+    Effect.ensuring(sub.close),
+  );
+  const requests = events.flatMap((e) =>
+    e.type === "runtime_request.updated" ? [e.runtimeRequest] : [],
+  );
+  expect(requests.map((r) => r.status)).toEqual(["pending", "cancelled"]);
+  const requestId = requests[0]!.id;
+  expect(requests[1]!.id).toBe(requestId);
+  return { requestId, terminal: events.at(-1) };
+});
+
+it.live("TF7: a refusal cancels a pending request and rejects a late answer", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const lane = yield* h.create();
+      h.mode("pending-request");
+      const { start, session, providerThread } = yield* lane.open();
+      const { sub } = yield* start(providerThread);
+      const { requestId, terminal } = yield* refusePendingRequest(h, sub);
+      expect(terminal).toMatchObject({
+        type: "turn.terminal",
+        status: "failed",
+        failure: { message: check + "evidence unreadable" },
+      });
+      const late = yield* session
+        .respondToRuntimeRequest({ requestId, answers: { color: "Red" } })
+        .pipe(Effect.result);
+      expect(late).toMatchObject({
+        _tag: "Failure",
+        failure: { cause: { detail: "No pending ACP runtime request " + requestId } },
+      });
+    }),
+  ),
+);
+
+it.live("TF7: clean Stop during verification retains a subsequent refusal", () =>
+  scenario(
+    Effect.fnUntraced(function* (h) {
+      const { start, session, providerThread, turn, reply } = yield* openObservedPrompt(
+        h,
+        "stop-refuse",
+      );
+      const { sub } = yield* start(providerThread);
+      const started = yield* sub.events.pipe(
+        Stream.filter(
+          (e) => e.type === "turn_item.updated" && e.turnItem.type === "assistant_message",
+        ),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+        Effect.ensuring(sub.close),
+      );
+      if (started.type !== "turn_item.updated") return expect.fail("missing assistant item");
+      const stopped = yield* session.subscribeEvents!;
+      const stop = yield* session
+        .interruptTurn({
+          providerThread,
+          providerTurnId: started.turnItem.providerTurnId!,
+        })
+        .pipe(Effect.result, Effect.forkChild);
+      expect(yield* reply).toMatchObject({ _tag: "Success", value: { stopReason: "cancelled" } });
+      expect(h.cancels()).toHaveLength(1);
+      const { terminal } = yield* refusePendingRequest(h, stopped);
+      const result = yield* Fiber.join(stop);
+      if (result._tag !== "Failure") return expect.fail("missing interrupt cause");
+      expect(result.failure._tag).toBe("ProviderAdapterInterruptError");
+      expect(Neon.reason(result.failure)).toBe(check + "evidence unreadable");
+      expect(terminal).toMatchObject({ type: "turn.terminal", status: "interrupted" });
+      h.mode("normal");
+      yield* rejected(turn(), check + "evidence unreadable");
+      expect(h.prompts()).toHaveLength(1);
+      expect(h.cancels()).toHaveLength(2);
+      expect(h.opens()).toHaveLength(1);
+      expect(h.spawns()).toHaveLength(1);
     }),
   ),
 );

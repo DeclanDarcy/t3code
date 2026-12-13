@@ -102,11 +102,11 @@ Line numbers point to the marker. Base lines are the corresponding upstream loca
 21. `packages/provider-acp/src/server/adapter.ts:11225` (base :11211) — Select only workspace facts for roles.
 22. `packages/provider-acp/src/server/adapter.ts:11241` (base :11221) — Omit an empty facts block.
 23. `packages/provider-acp/src/server/adapter.ts:11279` (base :11258) — Reclassify on restart, load and resume; never reuse a differently bound process.
-24. `packages/provider-acp/src/server/adapter.ts:11615` (base :11591) — Terminalize open tools and subagents on a local refusal, not an agent answer.
-25. `packages/provider-acp/src/server/adapter.ts:12304` (base :12276) — Do not resend a refused steer without metadata.
-26. `packages/provider-acp/src/server/adapter.ts:13365` (base :13335) — Exclude local refusals from rollback retry.
-27. `packages/provider-acp/src/server/adapter.ts:13406` (base :13373) — Check direct native forks; reuse a matching turn-start check and reject role runtimes.
-28. `packages/provider-acp/src/server/adapter.ts:13410` (base :13376) — Use the target for Antigravity fork activation, not the source's role or deletion state.
+24. `packages/provider-acp/src/server/adapter.ts:11615` (base :11591) — Cancel pending runtime requests and terminalize open tools and subagents on a local refusal, not an agent answer.
+25. `packages/provider-acp/src/server/adapter.ts:12306` (base :12276) — Do not resend a refused steer without metadata.
+26. `packages/provider-acp/src/server/adapter.ts:13367` (base :13335) — Exclude local refusals from rollback retry.
+27. `packages/provider-acp/src/server/adapter.ts:13408` (base :13373) — Check direct native forks; reuse a matching turn-start check and reject role runtimes.
+28. `packages/provider-acp/src/server/adapter.ts:13412` (base :13376) — Use the target for Antigravity fork activation, not the source's role or deletion state.
 29. `apps/server/src/orchestration-v2/runtimeLayer.ts:1` (base :1) — Register the bridge policy service.
 30. `apps/server/src/orchestration-v2/runtimeLayer.ts:194` (base :192) — Provide the shared policy snapshot to the provider-independent turn-start guard.
 31. `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:1` (base :1) — Import the refusal predicate.
