@@ -9092,7 +9092,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           return false;
       }
       return true;
-    }).pipe(Effect.orElseSucceed(() => false));
+    }).pipe(
+      // A sibling add creates its admin directory before writing gitdir. Retry the
+      // inspection, not the checkout, until every registration can be identified.
+      Effect.retry({
+        ...CONFIG_RETRY,
+        while: (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
+      }),
+      Effect.orElseSucceed(() => false),
+    );
     const addCommand = {
       operation: "GitVcsDriver.createWorktree",
       cwd: input.cwd,

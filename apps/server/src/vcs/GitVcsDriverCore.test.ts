@@ -2274,7 +2274,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     }).pipe(TestClock.withLive),
   );
 
-  it.effect.each(["none", "target", "registration"] as const)(
+  it.effect.each([
+    "none",
+    "target",
+    "registration",
+    "registering sibling",
+    "registering target",
+  ] as const)(
     "handles a Windows config read race on worktree add with leftover state: %s",
     (state) =>
       Effect.gen(function* () {
@@ -2283,6 +2289,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const fs = yield* FileSystem.FileSystem;
         const target = path.join(cwd, "topic");
         const admin = path.join(cwd, ".git", "worktrees", "topic1");
+        const gitdir = path.join(admin, "gitdir");
+        const register = (checkout: string) =>
+          fs.writeFileString(gitdir, path.relative(admin, path.join(checkout, ".git")) + "\n");
         let attempts = 0;
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
@@ -2291,13 +2300,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             if (args.includes("--git-common-dir")) return makeSuccessfulHandle(".git\n");
             if (args.includes("worktree") && args.includes("add") && ++attempts === 1) {
               if (state === "target") yield* fs.makeDirectory(target);
-              if (state === "registration") {
+              if (state === "registration" || state.startsWith("registering"))
                 yield* fs.makeDirectory(admin, { recursive: true });
-                yield* fs.writeFileString(
-                  path.join(admin, "gitdir"),
-                  path.relative(admin, path.join(target, ".git")) + "\n",
-                );
-              }
+              if (state === "registration") yield* register(target);
               return configFailure();
             }
             return makeSuccessfulHandle("");
@@ -2306,9 +2311,23 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const driver = yield* makeGitVcsDriverCore().pipe(
           Effect.provideService(HostProcess.Platform, "win32"),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            // Finish a concurrent registration only after its first gitdir read saw ENOENT.
+            readFileString: (file, ...options) =>
+              fs
+                .readFileString(file, ...options)
+                .pipe(
+                  Effect.tapError(() =>
+                    file === gitdir && state.startsWith("registering")
+                      ? register(state === "registering sibling" ? path.join(cwd, "other") : target)
+                      : Effect.void,
+                  ),
+                ),
+          }),
         );
         const create = driver.createWorktree({ cwd, path: target, refName: "topic" });
-        if (state === "none") {
+        if (state === "none" || state === "registering sibling") {
           assert.equal((yield* create).worktree.path, target);
           assert.equal(attempts, 2);
         } else {
@@ -6948,13 +6967,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const driver = yield* GitVcsDriver.GitVcsDriver;
           const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "cancelled ü");
           const hookPath = path.join(repo, ".git/hooks/post-checkout");
-          const connected = Promise.withResolvers<void>();
+          const connected = Promise.withResolvers<NodeNet.Socket>();
           const sockets = new Set<NodeNet.Socket>();
           const server = yield* Effect.acquireRelease(
             Effect.sync(() =>
               NodeNet.createServer((socket) => {
                 sockets.add(socket);
-                connected.resolve();
+                connected.resolve(socket);
               }),
             ),
             (server) =>
@@ -7005,8 +7024,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             })
             .pipe(Effect.forkChild);
           yield* Deferred.await(hookStarted);
-          yield* Effect.promise(() => connected.promise);
+          const hookSocket = yield* Effect.promise(() => connected.promise);
           assert.include(yield* worktrees, listedPath);
+          // Killing the blocked hook on Windows can reset its connection instead of sending EOF.
+          hookSocket.once("error", (error: NodeJS.ErrnoException) => {
+            if (error.code !== "ECONNRESET") throw error;
+          });
           yield* Fiber.interrupt(cancelled);
 
           assert.equal(claims, 0);
