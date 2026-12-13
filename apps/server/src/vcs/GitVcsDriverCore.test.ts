@@ -1087,9 +1087,10 @@ describe("pullCurrentBranch", () => {
             return span;
           },
         });
+        const blockerFibers: Array<Fiber.Fiber<unknown, unknown>> = [];
         yield* Effect.gen(function* () {
           for (const blocker of blockers) {
-            yield* driver.statusDetailsRemote(blocker).pipe(Effect.forkChild);
+            blockerFibers.push(yield* driver.statusDetailsRemote(blocker).pipe(Effect.forkChild));
           }
           yield* Deferred.await(blockersStarted);
           const status = yield* driver
@@ -1103,7 +1104,14 @@ describe("pullCurrentBranch", () => {
           assert.isTrue(waiterSucceeded);
           assert.equal(refreshed.behindCount, 0);
           assert.equal(targetFetches, 0);
-        }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              yield* Deferred.succeed(release, undefined);
+              yield* Fiber.awaitAll(blockerFibers);
+            }),
+          ),
+        );
       }),
     ).pipe(Effect.provide(layerTest)),
   );

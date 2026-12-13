@@ -320,19 +320,37 @@ export function runOrchestratorV2Scenario(
       });
 
       const waitForPendingRuntimeRequest = (
-        threadId: ThreadId,
+        step: Extract<
+          OrchestratorV2ScenarioStep,
+          { readonly type: "respond_to_next_runtime_request" }
+        >,
         attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
         deadlineAt = scenarioWaitDeadline(),
       ): Effect.Effect<
-        OrchestrationV2RuntimeRequest,
+        {
+          readonly request: OrchestrationV2RuntimeRequest;
+          readonly questionIds?: ReadonlySet<string>;
+        },
         Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
         never
       > =>
         Effect.gen(function* () {
+          const { threadId } = step;
           const projection = yield* orchestrator.getThreadProjection(threadId);
           const request = findPendingRuntimeRequest(projection);
           if (request !== undefined) {
-            return request;
+            if (request.kind !== "user_input" || step.answers === undefined) return { request };
+            // The request and its questions are projected by separate events.
+            const item = projection.turnItems.findLast(
+              (candidate) =>
+                candidate.type === "user_input_request" && candidate.requestId === request.id,
+            );
+            if (item?.type === "user_input_request") {
+              return {
+                request,
+                questionIds: new Set(item.questions.map((question) => question.id)),
+              };
+            }
           }
           if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
             const runState = projection.runs.map((run) => `${run.id}:${run.status}`).join(",");
@@ -342,7 +360,7 @@ export function runOrchestratorV2Scenario(
             });
           }
           yield* yieldToRuntime;
-          return yield* waitForPendingRuntimeRequest(threadId, attemptsRemaining - 1, deadlineAt);
+          return yield* waitForPendingRuntimeRequest(step, attemptsRemaining - 1, deadlineAt);
         });
 
       const waitForThreadIdle = (
@@ -733,17 +751,10 @@ export function runOrchestratorV2Scenario(
             capturedShellSnapshots.set(step.key, yield* orchestrator.getShellSnapshot());
             break;
           case "respond_to_next_runtime_request": {
-            const request = yield* waitForPendingRuntimeRequest(step.threadId);
+            const { request, questionIds } = yield* waitForPendingRuntimeRequest(step);
             // Fixture inputs are shared across providers, so they carry every provider's question ids.
-            const questionIds = new Set(
-              (yield* orchestrator.getThreadProjection(step.threadId)).turnItems.flatMap((item) =>
-                item.type === "user_input_request" && item.requestId === request.id
-                  ? item.questions.map((question) => question.id)
-                  : [],
-              ),
-            );
             const answers =
-              step.answers === undefined || questionIds.size === 0
+              step.answers === undefined || questionIds === undefined || questionIds.size === 0
                 ? step.answers
                 : Object.fromEntries(
                     Object.entries(step.answers).filter(([questionId]) =>
