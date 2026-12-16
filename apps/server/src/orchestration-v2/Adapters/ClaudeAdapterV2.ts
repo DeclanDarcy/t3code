@@ -1,3 +1,6 @@
+// orchestration-bridge seam
+import { RoleLaunch } from "@t3tools/orchestration-bridge/servers";
+import * as ProjectionStore from "../ProjectionStore.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
   compactDynamicToolOutput,
@@ -6579,6 +6582,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
+// orchestration-bridge seam
+const admit = yield* RoleLaunch.make(yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2),
+path.dirname(path.dirname(attachmentsDir)),
+async () => RoleLaunch.windowsNames((await import("koffi")).default.load("kernel32.dll")));
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
   ).pipe(
@@ -6829,6 +6836,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     }),
     openSession: Effect.fn("ClaudeAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
+// orchestration-bridge seam
+const launches=RoleLaunch.session(admit,"claude");
+const {check}=launches;
+yield* check(input.threadId,input.runtimePolicy.cwd);
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
         const now = yield* DateTime.now;
@@ -15496,6 +15507,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         const startTurn = Effect.fn("ClaudeAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
+// orchestration-bridge seam
+const launch = yield* check(turnInput.threadId,turnInput.runtimePolicy.cwd);
+if (launch && turnInput.providerThread.appThreadId !== turnInput.threadId) return yield* RoleLaunch.failure("native thread mismatch");
             modelCatalog = yield* loadModelCatalog;
             const startedAt = yield* DateTime.now;
             const nativeThreadId = yield* getNativeThreadId(turnInput.providerThread);
@@ -16037,6 +16051,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     threadId: turnInput.threadId,
                     providerThreadId: turnInput.providerThread.id,
                     runId: turnInput.runId,
+// orchestration-bridge seam
+...RoleLaunch.beforePrompt(cause),
                     cause,
                   }),
               ),
@@ -16201,6 +16217,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         const steerTurn = Effect.fn("ClaudeAdapterV2.steerTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2SteerInput) {
+// orchestration-bridge seam
+yield* check(turnInput.threadId);
             modelCatalog = yield* loadModelCatalog;
             // Measured from the request, not from when the moves are forked:
             // building the message and the moves can take clock time a timer
@@ -16466,6 +16484,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         });
 
         const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+// orchestration-bridge seam
+...RoleLaunch.bind(check),
           instanceId: adapterOptions.instanceId,
           driver: CLAUDE_PROVIDER,
           providerSessionId: input.providerSessionId,
@@ -16536,6 +16556,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }),
           ensureThread: Effect.fn("ClaudeAdapterV2.ensureThread")(
             function* (threadInput: ProviderAdapter.ProviderAdapterV2EnsureThreadInput) {
+// orchestration-bridge seam
+yield* check(threadInput.threadId,threadInput.runtimePolicy.cwd);
               const createdAt = yield* DateTime.now;
               const nativeThreadId = yield* queryRunner.allocateSessionId;
               if (threadInput.title !== undefined) {
@@ -16568,10 +16590,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ),
           ),
           resumeThread: Effect.fn("ClaudeAdapterV2.resumeThread")(
-            function* (threadInput: {
-              readonly providerThread: OrchestrationV2ProviderThread;
-              readonly importedNativeSession?: boolean;
-            }) {
+// orchestration-bridge seam
+function* (threadInput: Parameters<ProviderAdapter.ProviderAdapterV2SessionRuntime["resumeThread"]>[0]) {
+const id=threadInput.threadId ?? threadInput.providerThread.appThreadId;
+const launch=yield* check(id,threadInput.runtimePolicy?.cwd);
+if (launch && id!==threadInput.providerThread.appThreadId) return yield* RoleLaunch.failure("resume thread mismatch");
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
               if (nativeThreadId !== undefined && nativeThreadId !== null) {
                 const recordedTitle = threadInput.providerThread.nativeMetadata?.title;
@@ -17055,6 +17078,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ),
           rollbackThread: Effect.fn("ClaudeAdapterV2.rollbackThread")(
             function* (rollbackInput) {
+// orchestration-bridge seam
+yield* check(rollbackInput.providerThread.appThreadId);
               const currentTurn = yield* Ref.get(activeTurn);
               if (currentTurn !== null) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -17143,6 +17168,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ),
           forkThread: Effect.fn("ClaudeAdapterV2.forkThread")(
             function* (forkInput) {
+// orchestration-bridge seam
+yield* check(forkInput.targetThreadId,forkInput.runtimePolicy?.cwd,forkInput.sourceProviderThread.appThreadId);
               const currentTurn = yield* Ref.get(activeTurn);
               if (currentTurn !== null) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({

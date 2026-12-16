@@ -1,5 +1,7 @@
 // orchestration-bridge seam
 import * as Neon from "@t3tools/orchestration-bridge/neon";
+// orchestration-bridge seam
+import { RoleLaunch } from "@t3tools/orchestration-bridge/servers";
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -953,6 +955,22 @@ export const layer: Layer.Layer<
         settleStartFailure,
       );
       if (!forkCheck) return;
+// orchestration-bridge seam
+if ((providerThread.driver === "codex" || providerThread.driver === "claudeAgent") && !RoleLaunch.managed(projection.thread)) {
+  for (const transfer of projection.contextTransfers) {
+    if (transfer.type !== "fork" || transfer.targetThreadId !== run.threadId ||
+      (transfer.targetRunId !== run.id && sideChatHandoff?.transferId !== transfer.id &&
+      !handoffs.some((handoff) => handoff.transferId === transfer.id))) continue;
+    const source = yield* projectionStore.findThread(transfer.sourceThreadId).pipe(Effect.catchCause(()=>Effect.succeed(null)));
+    if (!source || RoleLaunch.managed(source)) {
+      yield* settleStartFailure({
+        signal:"provider-thread-load-failure",title:"Provider turn failed to start",
+        error:RoleLaunch.failure(source ? "role to unmanaged fork refused" : "fork source unavailable"),
+      });
+      return;
+    }
+  }
+}
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS

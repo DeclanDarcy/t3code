@@ -1,5 +1,8 @@
 import type { OrchestrationV2Actor } from "@t3tools/contracts";
 
+// orchestration-bridge seam
+export * as RoleLaunch from "./roleLaunch.ts";
+
 import {
   ORCHESTRATION_MCP_SERVER_PREFIX,
   ORCHESTRATION_OWNER_MCP_SERVER,

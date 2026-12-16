@@ -128,3 +128,86 @@ Line numbers point to the marker. Base lines are the corresponding upstream loca
 47. `apps/server/src/provider/antigravityUsageLimits.ts:1` (base :1) — Register the usage isolation check.
 48. `apps/server/src/provider/antigravityUsageLimits.ts:132` (base :129) — Capture policy isolation before the usage probe runs.
 49. `apps/server/src/provider/antigravityUsageLimits.ts:157` (base :153) — Report unavailable instead of using the user home when the instance has no token.
+
+## B5 seam inventory
+
+Base: `06782639ed`. Current lines point to the marker.
+
+### `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`
+
+- B5.1 — :1 (base :1) Bind live projection and bridge admission.
+- B5.2 — :1016 (base :1013) Carry admitted role to turn encoder.
+- B5.3 — :1034 (base :1029) Never merge runtime overrides or extra roots into role turns.
+- B5.4 — :1091 (base :1085) No T3 turn append for roles.
+- B5.5 — :1839 (base :1832) Pass activation and load kind to the thread encoder.
+- B5.6 — :1849 (base :1839) Expose role sandbox and approval policy on thread RPCs.
+- B5.7 — :1889 (base :1876) Apply launch sandbox on starts and forks, read-only on loads.
+- B5.8 — :2380 (base :2353) Capture the same admission service on managed and existing Codex.
+- B5.9 — :2414 (base :2384) Check before client open and bind each app thread independently.
+- B5.10 — :2889 (base :2853) Resolve inbound requests by native thread, not shared process.
+- B5.11 — :4324 (base :4272) Never incidentally resume a child for a multi-agent-disabled role.
+- B5.12 — :6800 (base :6747) Suppress async questions.
+- B5.13 — :6903 (base :6848) Deny the native approval before interactive or automatic handling.
+- B5.14 — :6988 (base :6931) Deny the native approval before interactive or automatic handling.
+- B5.15 — :7063 (base :7004) Deny the native approval before interactive or automatic handling.
+- B5.16 — :7127 (base :7066) Deny the native approval before interactive or automatic handling.
+- B5.17 — :7236 (base :7173) Deny the native approval before interactive or automatic handling.
+- B5.18 — :7312 (base :7247) Deny the native approval before interactive or automatic handling.
+- B5.19 — :7383 (base :7316) Answer each native question ID without UI.
+- B5.20 — :8712 (base :8642) Recheck internal and capacity-retry turns.
+- B5.21 — :8746 (base :8674) Constrain internal MCP-triggered reload.
+- B5.22 — :8756 (base :8682) Apply checked permissions to each native turn.
+- B5.23 — :9150 (base :9074) Recheck before even the first incidental request.
+- B5.24 — :9161 (base :9084) Constrain MCP on-demand load.
+- B5.25 — :9172 (base :9093) Finish the incidental admission scope.
+- B5.26 — :9275 (base :9195) Expose the guard for live manager paths.
+- B5.27 — :9336 (base :9254) Guard ensure before initialization and config discovery.
+- B5.28 — :9347 (base :9267) Apply checked start permissions.
+- B5.29 — :9395 (base :9313) Admit the actual resume target.
+- B5.30 — :9403 (base :9318) Constrain explicit loads.
+- B5.31 — :9422 (base :9335) Prevent restart defaults overriding the load sandbox.
+- B5.32 — :9500 (base :9412) Check compaction turn.
+- B5.33 — :9533 (base :9443) Check before injecting history.
+- B5.34 — :9584 (base :9492) Check before goal, rename or other requests.
+- B5.35 — :9637 (base :9542) Keep undelivered handoffs on local admission failure.
+- B5.36 — :9646 (base :9549) Check live steering.
+- B5.37 — :10469 (base :10370) Check snapshot reads.
+- B5.38 — :10505 (base :10404) Admit rollback before inspecting native history.
+- B5.39 — :10650 (base :10547) Constrain rollback reload.
+- B5.40 — :10697 (base :10592) Admit the fork target, disallow role to stock.
+- B5.41 — :10707 (base :10600) Use only the target file for a native fork.
+- B5.42 — :10748 (base :10639) Route fork approval traffic by new native ID.
+
+### `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`
+
+- B5.43 — :1 (base :1) Bind role launch and projection.
+- B5.44 — :6585 (base :6582) Use the instance above userdata/attachments for path protection.
+- B5.45 — :6839 (base :6832) Admit before opening Claude.
+- B5.46 — :15510 (base :15499) Recheck live, new and resumed turns.
+- B5.47 — :16054 (base :16040) Keep undelivered handoffs on local admission failure.
+- B5.48 — :16220 (base :16204) Recheck steer.
+- B5.49 — :16487 (base :16469) Check cached manager paths.
+- B5.50 — :16559 (base :16539) Admit before allocating the native session.
+- B5.51 — :16593 (base :16571) Check before transcript resume.
+- B5.52 — :17081 (base :17058) Check rollback context.
+- B5.53 — :17171 (base :17146) Require a valid fork target before invoking the SDK.
+
+### `apps/server/src/orchestration-v2/ProviderSessionManager.ts`
+
+- B5.54 — :5 (base :5) Use adapter-bound live admission.
+- B5.55 — :2898 (base :2896) Recheck cached loads even when resume is skipped.
+- B5.56 — :3554 (base :3548) Check live open on the actual thread.
+
+### `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`
+
+- B5.57 — :3 (base :3) Identify managed targets at the run boundary.
+- B5.58 — :958 (base :956) Refuse native and portable role-to-stock forks before opening a session.
+
+### `packages/orchestration-bridge/src/servers.ts`
+
+- B5.59 — :3 (base :3) Expose bridge admission on the existing server subpath.
+
+### Earlier marker moves (base → current)
+
+- `apps/server/src/orchestration-v2/ProviderSessionManager.ts`: 516 → 518, 530 → 532, 586 → 588, 625 → 627, 632 → 634.
+- `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`: 438 → 440, 947 → 949, 1314 → 1332, 1473 → 1491, 1987 → 2005, 2004 → 2022, 2348 → 2366, 2884 → 2902.

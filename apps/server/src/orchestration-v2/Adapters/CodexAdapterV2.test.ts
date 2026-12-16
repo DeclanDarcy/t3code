@@ -1,3 +1,7 @@
+import * as Neon from "@t3tools/orchestration-bridge/neon";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- The fixture needs a real Windows directory junction.
+import * as NodeFSP from "node:fs/promises";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import {
   makeProviderTextDeltaCoalescer,
@@ -929,6 +933,188 @@ function withReplayRequestId(
     : entry;
 }
 
+describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
+  it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")("openSession, ensureThread, startTurn, resumeThread and forkThread enforce E1/E6/E7 per thread", () =>
+    Effect.gen(function* () {
+      const fixture = yield* CodexAdapterV2Testkit.roleFixture(CODEX_TEST_MODEL_SELECTION);
+      const {fs,path,home,instance,temp} = fixture;
+      const one = yield* fixture.launch("one");
+      const two = yield* fixture.launch("two");
+      const reply = "Nobody answers here. Use ask.";
+      const report = "Nobody answers here. Put your question in your report or decision.";
+      const codex = {
+        developerInstructions:"prefix\r\n",baseInstructions:" owner \n",
+        sandboxMode:"workspace-write",writableRoots:[one.cwd],
+        networkAccess:false,shellTool:true,requestUserInputReply:reply,
+      };
+      const valid = {...one.common,provider:"codex",codex};
+      const other = {...two.common,provider:"codex",codex:{...codex,
+        developerInstructions:"second",sandboxMode:"read-only",writableRoots:[],requestUserInputReply:report}};
+      const calls: {method:string;params:Record<string,unknown>}[] = [];
+      const responses = yield* Queue.unbounded<unknown>();
+      const input = yield* Queue.unbounded<Uint8Array,Cause.Done>();
+      const emit = (frame:unknown)=>Queue.offer(input,new TextEncoder().encode(JSON.stringify(frame)+"\n"));
+      const client = yield* CodexClient.make(Stdio.make({
+        args: Effect.succeed([]),stdin: Stream.fromQueue(input),
+        stdout:()=>Sink.forEach((chunk:string|Uint8Array)=>Effect.gen(function*(){
+          const frame = JSON.parse(typeof chunk === "string" ? chunk:new TextDecoder().decode(chunk)) as {
+            id?:number;method:string;params:Record<string,unknown>;result?:unknown;error?:unknown;
+          };
+          if (!frame.method) { yield* Queue.offer(responses,frame.error ?? frame.result); return; }
+          calls.push(frame);
+          if (frame.id === undefined) return;
+          const id = frame.params.cwd === two.cwd ? "native-two":"native-one";
+          const method = frame.method === "thread/fork" ? "thread/start":frame.method;
+          const entry = codexReplayPreamble({nativeThreadId:id,nativeTurnId:"turn-"+id,prompt:"packet"})
+            .find((e)=>e.type === "emit_inbound" && e.label === method);
+          const result = method === "config/read" ? {config:{},origins:{}}
+          : method === "thread/resume" ? {thread:{id:frame.params.threadId,updatedAt:1782622440}}
+          : entry && Predicate.hasProperty(entry.frame,"result") ? entry.frame.result : {};
+          yield* emit({id:frame.id,result});
+        })),stderr:()=>Sink.drain,
+      }),{},Effect.never);
+      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+        instanceId:CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        settings:{...DEFAULT_CODEX_SETTINGS,homePath:home},environment:{},
+        clientFactory:{open:()=>Effect.succeed(client)},
+        digest:yield* Digest.Digest,fileSystem:fs,idAllocator:yield* IdAllocator.IdAllocatorV2,
+        serverConfig:{...yield* ProviderReplayHarness.makeReplayServerConfig("b5").pipe(Effect.orDie),baseDir:instance},
+      }).pipe(Effect.provide(fixture.layer));
+      const policy = (cwd:string)=>({...CODEX_TEST_RUNTIME_POLICY,cwd,
+        workspace:{folders:[],extraRoots:[two.cwd]},approvalPolicy:"on-request",sandboxPolicy:{type:"dangerFullAccess"}});
+      const start = (thread:typeof one)=>({threadId:thread.threadId,modelSelection:thread.modelSelection,
+        runtimePolicy:policy(thread.cwd)});
+      const open = adapter.openSession({...start(one),providerSessionId:ProviderSessionId.make("b5")});
+      const refused = Effect.fn("test.refused")(function* <A,E,R>(effect:Effect.Effect<A,E,R>){
+        const before=calls.length;
+        const failure=yield* Effect.flip(effect);
+        assert.match(Neon.reason(failure) ?? "",/^Orchestration launch check:/);
+        assert.equal(calls.length,before);
+      });
+      yield* refused(open);
+      for (const invalid of [
+        {...valid,version:2},{...valid,unknown:1},{...valid,role:"other"},{...valid,threadId:two.threadId},
+        {...valid,provider:"claude"},{...valid,claude:{}},{...valid,protected:{}},
+        {...valid,protected:{...valid.protected,patterns:[{component:"a",match:"exact",under:null,x:1}]}},
+        ...[{unknown:1},{networkAccess:true},{baseInstructions:" "},{sandboxMode:"danger-full-access"},
+          {sandboxMode:"read-only"},{writableRoots:[]},{writableRoots:[two.cwd]},
+          {writableRoots:[one.cwd,temp]},{writableRoots:[one.cwd,instance]}]
+          .map((overrides)=>({...valid,codex:{...codex,...overrides}})),
+      ]) {yield* one.write(invalid);yield* refused(open);}
+      yield* fs.writeFileString(one.file,JSON.stringify(valid).replace('{"version"', '{"version":1,"version"'));
+      yield* refused(open);
+      yield* fs.writeFile(one.file,new Uint8Array([255]));
+      yield* refused(open);
+      yield* one.write(valid);
+      const original = fixture.tags.get(one.threadId)!;
+      for (const tags of [["orchestration"],[...original,"orchestration-role:reviewer"],
+          ["orchestration","orchestration-role:owner"]]) {
+        fixture.tags.set(one.threadId,tags);
+        yield* refused(open);
+      }
+      fixture.tags.delete(one.threadId);
+      yield* refused(open);
+      fixture.tags.set(one.threadId,original);
+      for(const dir of ["private","CLIENT","Blocked-X"]) {
+        const root = path.join(temp,dir);
+        yield* fs.makeDirectory(root);
+        yield* one.write({...valid,codex:{...codex,writableRoots:[one.cwd,root]}});
+        yield* refused(open);
+      }
+      const alias=path.join(temp,"alias");
+      yield* Effect.promise(()=>NodeFSP.symlink(path.join(temp,"private"),alias,"junction"));
+      yield* one.write({...valid,codex:{...codex,writableRoots:[one.cwd,alias]}});
+      yield* refused(open);
+      yield* one.write(valid);
+      const directory=path.dirname(one.file);
+      const moved=path.join(temp,"moved");
+      yield* fs.rename(directory,moved);
+      yield* Effect.promise(()=>NodeFSP.symlink(moved,directory,"junction"));
+      yield* refused(open);
+      yield* Effect.promise(()=>NodeFSP.unlink(directory));
+      yield* fs.rename(moved,directory);
+      for (const name of ["AGENTS.md","AGENTS.override.md"]){
+        const file=path.join(home,name);
+        yield* fs.writeFileString(file,"");
+        yield* refused(open);
+        yield* fs.remove(file);
+      }
+      const runtime = yield* open;
+      const first = yield* runtime.ensureThread(start(one));
+      const fork = {...start(two),sourceProviderThread:first,targetThreadId:two.threadId};
+      const targetTags = fixture.tags.get(two.threadId)!;
+      fixture.tags.set(two.threadId,[]);
+      yield* refused(runtime.forkThread(fork));
+      fixture.tags.set(two.threadId,targetTags);
+      yield* refused(runtime.forkThread(fork));
+      yield* two.write(other);
+      const second = yield* runtime.forkThread(fork);
+      const request = (method:string) => calls.filter((call)=>call.method===method).at(-1)!.params;
+      assert.equal(request("thread/start").sandbox,"workspace-write");
+      assert.equal(request("thread/start").approvalPolicy,"never");
+      assert.include(request("thread/start").config, {
+        "sandbox_workspace_write.network_access":false,
+        "sandbox_workspace_write.exclude_tmpdir_env_var":true,
+        "sandbox_workspace_write.exclude_slash_tmp":true,
+      });
+      assert.equal(request("thread/fork").sandbox,"read-only");
+      assert.equal(request("thread/fork").approvalPolicy,"never");
+      yield* runtime.resumeThread({...start(one),providerThread:first,restartContinuationRunId:RunId.make("restart")});
+      assert.equal(request("thread/resume").sandbox,"read-only");
+      assert.equal(request("thread/resume").approvalPolicy,"never");
+      const now = yield* DateTime.now;
+      const turn = (thread:typeof one, providerThread:typeof first)=>({
+        ...makeCodexTestTurnInput({threadId:thread.threadId,providerThread,now,
+          attemptId:RunAttemptId.make("attempt-"+thread.threadId),text:"packet"}),
+        ...start(thread),
+      });
+      yield* runtime.startTurn(turn(one,first));
+      assert.equal(request("turn/start").approvalPolicy,"never");
+      assert.deepEqual(request("turn/start").sandboxPolicy,{type:"workspaceWrite",
+        networkAccess:false,writableRoots:[one.cwd],excludeTmpdirEnvVar:true,excludeSlashTmp:true});
+      yield* runtime.startTurn(turn(two,second));
+      assert.deepEqual(request("turn/start").sandboxPolicy,{type:"readOnly",networkAccess:false});
+      const common = {threadId:"native-one",turnId:"turn-native-one",itemId:"item",startedAtMs:1};
+      const legacy = {conversationId:common.threadId,callId:"legacy"};
+      let id=90;
+      const ask = Effect.fn("test.request")(function* (method:string,params:unknown,expected:unknown){
+        yield* emit({id:id++,method,params});
+        assert.deepEqual(yield* Queue.take(responses),expected);
+      });
+      yield* ask("item/commandExecution/requestApproval",common,{decision:"decline"});
+      yield* ask("item/fileChange/requestApproval",common,{decision:"decline"});
+      yield* ask("item/permissions/requestApproval",{...common,cwd:one.cwd,permissions:{}},{permissions:{},scope:"turn"});
+      yield* ask("mcpServer/elicitation/request",{threadId:common.threadId,message:"continue?",mode:"form",
+        requestedSchema:{type:"object",properties:{}},serverName:"orchestration-implementer"},{action:"cancel"});
+      yield* ask("execCommandApproval",{...legacy,cwd:one.cwd,command:["test"],parsedCmd:[]},{decision:"abort"});
+      yield* ask("applyPatchApproval",{...legacy,fileChanges:{}},{decision:"abort"});
+      for (const [threadId,text] of [["native-one",reply],["native-two",report]] as const) {
+        yield* ask("item/tool/requestUserInput",{...common,threadId,turnId:"turn-"+threadId,isBlocking:true,
+          questions:["alpha","beta"].map(questionId=>({id:questionId,header:"Question",question:"Which?"}))},
+          {answers:{alpha:{answers:[text]},beta:{answers:[text]}}});
+      }
+      const events:Array<ProviderAdapter.ProviderAdapterV2Event>=[];
+      const terminal=yield* Deferred.make<void>();
+      yield* runtime.events.pipe(Stream.runForEach(event=>Effect.gen(function*(){
+        events.push(event);
+        if(event.type==="turn.terminal") yield* Deferred.succeed(terminal,undefined);
+      })),Effect.forkScoped);
+      yield* emit({method:"item/completed",params:{threadId:common.threadId,turnId:common.turnId,
+        item:{type:"agentMessage",id:"async-question",text:"Which?",delivery:"async",
+          questions:[{title:"Which?",options:["a","b"]}]}}});
+      yield* emit({method:"turn/completed",params:{threadId:common.threadId,
+        turn:makeCodexReplayTurn({id:common.turnId,status:"completed"})}});
+      yield* Deferred.await(terminal);
+      assert.isFalse(events.some(event=>event.type==="runtime_request.updated"));
+      yield* fs.remove(one.file);
+      yield* refused(runtime.startTurn(turn(one,first)));
+      yield* refused(runtime.resumeThread({...start(one),providerThread:first}));
+      yield* refused(runtime.ensureThread(start(one)));
+      yield* Queue.end(input);
+    }).pipe(Effect.scoped,Effect.provide(Layer.mergeAll(
+      IdAllocator.layer,McpProviderSessions.layer,NodeServices.layer,NodeCrypto.layer))),
+  );
+});
 describe("CodexAdapterV2 process exit", () => {
   it.effect.each([
     { exit: "numeric", active: false },

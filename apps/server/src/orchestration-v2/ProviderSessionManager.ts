@@ -2,6 +2,8 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 // orchestration-bridge seam
 import { resolveThreadHeaderReference } from "@t3tools/orchestration-bridge/headers";
 import { filterOrchestrationMcpServers } from "@t3tools/orchestration-bridge/servers";
+// orchestration-bridge seam
+import { RoleLaunch } from "@t3tools/orchestration-bridge/servers";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -2893,7 +2895,11 @@ export const layerWithOptions = (
                 isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
               ),
               Effect.flatMap((loaded) =>
-                loaded ? Effect.succeed(input.providerThread) : runtime.resumeThread(input),
+// orchestration-bridge seam
+loaded ? RoleLaunch.reuse(runtime,threadId,input.runtimePolicy?.cwd).pipe(
+Effect.as(input.providerThread),Effect.mapError((cause)=>new ProviderAdapter.ProviderAdapterResumeThreadError({
+  driver:runtime.driver,providerThreadId:input.providerThread.id,providerSessionId,cause,
+}))) : runtime.resumeThread(input),
               ),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
@@ -3545,6 +3551,9 @@ export const layerWithOptions = (
                   threadId: input.threadId,
                   providerInstanceId: existing.runtime.instanceId,
                 });
+// orchestration-bridge seam
+yield* RoleLaunch.reuse(existing.runtime,input.threadId,cwd).pipe(
+Effect.mapError((cause)=>new ProviderSessionOpenError({...target,cause})));
                 yield* touchActivity(input.providerSessionId);
                 return existing.exposedRuntime;
               }
