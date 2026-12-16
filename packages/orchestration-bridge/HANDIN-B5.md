@@ -10,6 +10,18 @@ Unverified at commit: the offline seed marker was not yet present. Not a qualifi
 
 ## Questions
 
+### [scope] May B5 update the TF8 fork expectations in `apps/server/src/provider/Drivers/Neon.test.ts`? Which cross-provider cases are covered by E1?
+
+At base `06782639edf63f61b5bb1552d7a78918545689e8`, `Neon.test.ts:1987,1996–2012` runs a parent, adds `orchestration` and `orchestration-role:implementer`, forks, removes both tags on the target, and dispatches to Codex. It requires completion, one Codex open and delivery of “Visible parent history”. The normal policy includes implementer (`packages/orchestration-bridge/src/testdata/neon.txt:8`). The fixture dispatches real fork and tag commands (:346–374) and substitutes a capturing Codex adapter (:208–212). Other Codex rows (:1986,1989–1990) use unset policy, no role tag or multiple role tags. The reverse case (:2025–2043) explicitly requires a managed Codex implementer's history to reach an unmanaged Antigravity target.
+
+- `b5-design/BRIEF.md:114` says a fork from a role thread to an unmanaged one is refused. At `206ee7c6cb5509ce4a6baf247b3897b3499f2851`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts:958–974` checks consumed transfers before opening Claude or Codex, including portable history. The tagged-source Codex path conflicts with the expected success above. The guard does not cover an Antigravity destination. This is a source comparison, not a test result.
+- Applying E1 by the current source tags to Claude/Codex destinations would require changing the conflicting success expectations to refusal, no target open and no history delivery. Applying it also to a managed Claude/Codex source regardless of destination changes the reverse case. `BRIEF.md:100,102–110` limits Neon changes and does not list this test file. E11 (:124,155) does not exempt newly failing existing tests.
+- Distinguishing a source previously run without the role from one previously run as a managed writer would retain the first success expectation. The source gets its tags **after** the completed parent run (:1996–2000). E1 does not specify a prior-run exception. Checking only at the native adapter would not check the worker's portable transfer before open.
+
+Stopped under `BRIEF.md:157–162`. The post-candidate code and tests at `206ee7c6cb` are unverified. The OPO seed marker was absent when the waiting installer was stopped, before pnpm started. No formatter, lint, typecheck, suite, isolate or live probe result is claimed. `git diff --check` passed. No change to `Neon.test.ts`.
+
+### Settled first questions
+
 Both questions below were recorded at `e483e6d908` and settled by “OPO rulings on the builder's first questions” in `b5-design/DECISIONS.md`: exact three-key pattern objects, and the OPO-seeded B5 store for offline frozen installs.
 
 ### [derivation] What exact JSON does A4d emit for `protected.patterns`, and what makes an entry valid?
