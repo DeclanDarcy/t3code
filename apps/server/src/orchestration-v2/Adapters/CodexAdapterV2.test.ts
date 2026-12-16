@@ -967,7 +967,9 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           const method = frame.method === "thread/fork" ? "thread/start":frame.method;
           const entry = codexReplayPreamble({nativeThreadId:id,nativeTurnId:"turn-"+id,prompt:"packet"})
             .find((e)=>e.type === "emit_inbound" && e.label === method);
-          const result = method === "config/read" ? {config:{},origins:{}}
+          const result = method === "skills/list" ? {data:[{cwd:one.cwd,errors:[],skills:[
+            {name:"sentinel",scope:"user",path:path.join(temp,"SKILL.md"),enabled:true,description:"test"}
+          ]}]} : method === "config/read" ? {config:{},origins:{}}
           : method === "thread/resume" ? {thread:{id:frame.params.threadId,updatedAt:1782622440}}
           : entry && Predicate.hasProperty(entry.frame,"result") ? entry.frame.result : {};
           yield* emit({id:frame.id,result});
@@ -1039,6 +1041,20 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
         yield* refused(open);
         yield* fs.remove(file);
       }
+      const mcp=yield* McpProviderSessions.McpProviderSessions;
+      const originalSession=(yield* mcp.read(one.threadId))!;
+      yield* mcp.clear(one.threadId);
+      yield* refused(open);
+      const roleServer=originalSession.tools!.servers[1]!;
+      yield* mcp.set({...originalSession,tools:{...originalSession.tools!,servers:[roleServer,roleServer]}});
+      yield* refused(open);
+      yield* mcp.set({...originalSession,tools:{...originalSession.tools!,servers:[{
+        name:roleServer.name,transport:{type:"http",url:"http://role.invalid",headers:[
+          {name:"X-Orchestration-Thread",value:two.threadId,sensitive:false}
+        ]},
+      }]}});
+      yield* refused(open);
+      yield* mcp.set(originalSession);
       const runtime = yield* open;
       const first = yield* runtime.ensureThread(start(one));
       const fork = {...start(two),sourceProviderThread:first,targetThreadId:two.threadId};
@@ -1062,6 +1078,26 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
       yield* runtime.resumeThread({...start(one),providerThread:first,restartContinuationRunId:RunId.make("restart")});
       assert.equal(request("thread/resume").sandbox,"read-only");
       assert.equal(request("thread/resume").approvalPolicy,"never");
+      for (const method of ["thread/start","thread/resume","thread/fork"]) {
+        const params = request(method);
+        const {threadId}=method==="thread/fork"?two:one;
+        assert.equal(params.developerInstructions,method==="thread/fork"?"second":codex.developerInstructions);
+        assert.equal(params.baseInstructions,codex.baseInstructions);
+        const config=params.config as Record<string,unknown>;
+        assert.deepEqual(config.skills,{config:[{name:"sentinel",enabled:false}]});
+        assert.include(config,{
+          web_search:"disabled","features.multi_agent":false,"features.multi_agent_v2":false,
+          "features.image_generation":false,"features.goals":false,"features.plugins":false,
+          "features.apps":false,"features.sleep_tool":false,"features.shell_tool":true,
+          "agents.enabled":false,"tools.update_plan.enabled":false,project_doc_max_bytes:0,
+        });
+        assert.deepEqual(config.mcp_servers,{"orchestration-implementer":{
+          url:"http://role.invalid",http_headers:{"X-Orchestration-Thread":threadId},
+          omit_tools_from:["code_mode","deferred"],
+        }});
+        assert.notInclude(JSON.stringify(params),"foreign.invalid");
+        assert.notInclude(JSON.stringify(params),"t3.invalid");
+      }
       const now = yield* DateTime.now;
       const turn = (thread:typeof one, providerThread:typeof first)=>({
         ...makeCodexTestTurnInput({threadId:thread.threadId,providerThread,now,
@@ -1070,6 +1106,7 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
       });
       yield* runtime.startTurn(turn(one,first));
       assert.equal(request("turn/start").approvalPolicy,"never");
+      assert.isUndefined(request("turn/start").additionalContext);
       assert.deepEqual(request("turn/start").sandboxPolicy,{type:"workspaceWrite",
         networkAccess:false,writableRoots:[one.cwd],excludeTmpdirEnvVar:true,excludeSlashTmp:true});
       yield* runtime.startTurn(turn(two,second));

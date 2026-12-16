@@ -128,6 +128,7 @@ function makeProjection(input: {
 
 function layerProjectionStore(
   getProviderControlContext: ProjectionStore.ProjectionStoreV2["Service"]["getProviderControlContext"],
+  role=false,
 ) {
   return Layer.succeed(
     ProjectionStore.ProjectionStoreV2,
@@ -150,7 +151,7 @@ function layerProjectionStore(
       getThreadTitles: () => Effect.die("unused getThreadTitles"),
       getThreadLinkMetadata: () => Effect.die("unused getThreadLinkMetadata"),
       findGuestShareThreadId: () => Effect.die("unused findGuestShareThreadId"),
-      getThread: () => Effect.die("unused getThread"),
+      getThread: () => Effect.succeed({tags:role?["orchestration","orchestration-role:implementer"]:[]} as unknown as import("@t3tools/contracts").OrchestrationV2AppThread),
       findThread: () => Effect.die("unused findThread"),
       getSettlementCandidates: () => Effect.die("unused getSettlementCandidates"),
       getThreadsWithPullRequests: () => Effect.die("unused getThreadsWithPullRequests"),
@@ -388,7 +389,7 @@ it.effect(
     }),
 );
 
-it.effect("steers a running turn with its sender and the thread's MCP app model context", () =>
+it.effect.each([false,true])("steers a running turn with sender provenance and MCP app context (managed: %s)", (role) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
     const threadId = ThreadId.make("thread:steer-app-context");
@@ -434,7 +435,7 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
                 activeAttemptId: attemptId,
               } as OrchestrationV2Run,
             }),
-          ),
+          role),
           layerSessions(sessionId, runtime),
           Layer.mock(EventSink.EventSinkV2)({}),
           Layer.mock(McpAppModelContext.McpAppModelContext)({
@@ -467,8 +468,10 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
     assert.equal(steered.length, 1);
     assert.equal(
       steered[0]!.message.text,
+      role ? "What did the app report?" :
       '[T3 Code: the agent in T3 thread "thread:steer-sender" sent this message, not the user.]\n\nWhat did the app report?',
     );
+    assert.equal(steered[0]!.message.senderThreadId,"thread:steer-sender");
     assert.deepEqual("appContext" in steered[0]! ? steered[0].appContext : undefined, [
       {
         key: "mcp_app_turn-item_call-1",

@@ -1,3 +1,6 @@
+// orchestration-bridge seam
+import {RoleLaunch} from "@t3tools/orchestration-bridge/servers";
+import * as Projection from "./ProjectionStore.ts";
 import {
   type OrchestrationV2AppThread,
   OrchestrationV2ContextHandoff,
@@ -373,6 +376,16 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
 const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffService.layer")(
   function* () {
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
+// orchestration-bridge seam
+const store=yield* Projection.ProjectionStoreV2;
+const destinationRole=Effect.fn("ContextHandoffService.destinationRole")(function* (
+  threadId:ThreadId, targetRunId:RunId, toProviderThreadId:ProviderThreadId, fromProviderThreadIds:readonly ProviderThreadId[],
+){
+  const thread=yield* store.getThread(threadId).pipe(Effect.mapError(cause=>new ContextHandoffPrepareError({
+    threadId,targetRunId,toProviderThreadId,fromProviderThreadIds:[...fromProviderThreadIds],cause,
+  })));
+  return RoleLaunch.managed(thread);
+});
     const historyBudget = handoffByteCap(
       yield* handoffTokenCapConfig.pipe(Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP)),
     );
@@ -405,9 +418,12 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
             ),
           );
         const coverage = handoffCoverage({ ...input, coveredRunOrdinals: { from: 1, to: 1 } });
+// orchestration-bridge seam
+const managed=yield* destinationRole(input.threadId,input.targetRunId,input.toProviderThreadId,[]);
         const selected = selectHistory({
           messages: input.items.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(item));
+// orchestration-bridge seam
+const message=historicalMessage(limitCommandOutput(item),managed);
             return message === null ? [] : [message];
           }),
           coverage,
@@ -475,9 +491,12 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           coveredRunOrdinals: input.coveredRunOrdinals,
           items: input.deltaItems,
         });
+// orchestration-bridge seam
+const managed=yield* destinationRole(input.targetThreadId,input.targetRunId,input.toProviderThreadId,input.fromProviderThreadIds);
         const selected = selectHistory({
           messages: input.deltaItems.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(item));
+// orchestration-bridge seam
+const message=historicalMessage(limitCommandOutput(item),managed);
             return message === null ? [] : [message];
           }),
           coverage,
@@ -551,10 +570,13 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         ...input,
         threadId: input.sourceThreadId ?? input.threadId,
       });
+// orchestration-bridge seam
+const managed=yield* destinationRole(input.threadId,input.targetRunId,input.toProviderThreadId,input.fromProviderThreadIds);
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {
           if ("skipped" in item) return [];
-          const message = historicalMessage(limitCommandOutput(item));
+// orchestration-bridge seam
+const message=historicalMessage(limitCommandOutput(item),managed);
           return message === null
             ? []
             : [
@@ -642,5 +664,6 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
   },
 );
 
-export const layer: Layer.Layer<ContextHandoffServiceV2, never, IdAllocator.IdAllocatorV2> =
-  Layer.effect(ContextHandoffServiceV2, makeContextHandoffService());
+// orchestration-bridge seam
+export const layerFromProjection = Layer.effect(ContextHandoffServiceV2, makeContextHandoffService());
+export const layer = layerFromProjection.pipe(Layer.provide(Projection.layer));

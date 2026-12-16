@@ -1,3 +1,5 @@
+// orchestration-bridge seam
+import {RoleLaunch} from "@t3tools/orchestration-bridge/servers";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
   MessageId,
@@ -448,6 +450,9 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
+// orchestration-bridge seam
+const projectedText=projectComposerContextForProvider({text:message.text,records:message.context?.records??[]});
+const managed=RoleLaunch.managed(yield* projections.getThread(input.threadId));
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
@@ -464,13 +469,8 @@ export const layer: Layer.Layer<
               ...(appContext.length === 0 ? {} : { appContext }),
               message: {
                 messageId: message.id,
-                text: withMessageSenderNote(
-                  message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
-                ),
+// orchestration-bridge seam
+text:managed?projectedText:withMessageSenderNote(message,projectedText),
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

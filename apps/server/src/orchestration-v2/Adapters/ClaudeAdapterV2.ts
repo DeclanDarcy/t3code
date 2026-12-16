@@ -2035,7 +2035,8 @@ export const layerQueryRunner: Layer.Layer<
                     }).pipe(
                       Effect.andThen(
                         Effect.fail(
-                          queryRunnerError(new ClaudeMcpRegistrationTimeoutError({ phase }), phase),
+// orchestration-bridge seam
+queryRunnerError(sdkOptions.strictMcpConfig ? RoleLaunch.failure("Claude MCP registration timed out") : new ClaudeMcpRegistrationTimeoutError({ phase }),phase),
                         ),
                       ),
                     );
@@ -2066,6 +2067,8 @@ export const layerQueryRunner: Layer.Layer<
                     Effect.ensuring(Effect.suspend(() => onStartupPhase(undefined))),
                   );
                   if (failed.length > 0) {
+// orchestration-bridge seam
+if (sdkOptions.strictMcpConfig) return yield* queryRunnerError(RoleLaunch.failure("Claude MCP registration failed"),"setMcpServers");
                     yield* Effect.logWarning("orchestration-v2.claude-mcp-servers-unavailable", {
                       threadId: input.threadId,
                       servers: failed,
@@ -2714,6 +2717,8 @@ const subagentInstructions =
     });
 
 export function makeClaudeQueryOptions(input: {
+// orchestration-bridge seam
+readonly launch?:RoleLaunch.ClaudeActivation | undefined;
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
   readonly nativeThreadId: string;
@@ -2749,6 +2754,33 @@ export function makeClaudeQueryOptions(input: {
   readonly toolSearchOverride?: "true";
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
+// orchestration-bridge seam
+if(input.launch) {
+  const {launch}=input;
+  const {claude,server}=launch;
+  const env={...input.environment};
+  for(const key of Object.keys(env)) if(["ENABLE_TOOL_SEARCH","CLAUDE_CODE_DISABLE_AUTO_MEMORY","ENABLE_CLAUDEAI_MCP_SERVERS"].includes(key.toUpperCase())) delete env[key];
+  return {
+    model:compiledSelection.apiModelId,
+    ...(compiledSelection.effort===undefined?{}:{effort:compiledSelection.effort as NonNullable<ClaudeQueryOptions["effort"]>}),
+    ...(input.title===undefined?{}:{title:input.title}),
+    ...(input.resume?{resume:input.nativeThreadId}:{sessionId:input.nativeThreadId}),
+    ...(input.resumeSessionAt===undefined?{}:{resumeSessionAt:input.resumeSessionAt}),
+    ...(input.settings?.binaryPath ? {pathToClaudeCodeExecutable:input.settings.binaryPath}:{}),
+    cwd:launch.cwd, includePartialMessages:true, promptSuggestions:false,
+    permissionMode:"bypassPermissions",allowDangerouslySkipPermissions:true,
+    tools:[...claude.tools], disallowedTools:[...new Set([...(claude.disallowedTools??[]),"Agent"])],
+    settingSources:[],strictMcpConfig:true,
+    settings:{autoMemoryEnabled:false},
+    env:{...env,CLAUDE_CODE_DISABLE_AUTO_MEMORY:"1",ENABLE_CLAUDEAI_MCP_SERVERS:"false"},
+    mcpServers:{[server.name]:{type:"http",url:server.url,headers:server.headers}},
+    systemPrompt:claude.systemPromptMode==="custom"?claude.systemPromptText:
+       {type:"preset",preset:"claude_code",append:claude.systemPromptText},
+    hooks:{PreToolUse:[{hooks:[async (event,id) => event.hook_event_name==="PreToolUse" ?
+      RoleLaunch.preToolUse(launch,event.tool_name,event.tool_input,event.tool_use_id ?? id ?? "") :
+      {continue:false}]}]},
+  };
+}
   const {
     // claudeLaunchArgDirectories reads every --add-dir into additionalDirectories.
     "add-dir": _launchArgAddDir,
@@ -6058,6 +6090,8 @@ const claudeQueryLeftNoSession = (query: ClaudeLiveQueryContext) =>
   !query.resumed && !query.receivedInit;
 
 interface ClaudeLiveQueryContext {
+// orchestration-bridge seam
+readonly roleThread?:ThreadId;
   readonly queryPolicy: ClaudeRuntimeQueryPolicy;
   nativeThreadId: string;
   readonly settingsCwd: string | null;
@@ -6585,7 +6619,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 // orchestration-bridge seam
 const admit = yield* RoleLaunch.make(yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2),
 path.dirname(path.dirname(attachmentsDir)),
-async () => RoleLaunch.windowsNames((await import("koffi")).default.load("kernel32.dll")));
+async () => RoleLaunch.windowsNames((await import("koffi")).default.load("kernel32.dll")), mcpSessions.read);
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
   ).pipe(
@@ -6915,6 +6949,8 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
         const queryPolicyForTurn = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
         ) {
+// orchestration-bridge seam
+if (launches.get(turnInput.threadId)) return {permissionMode:"bypassPermissions", allowDangerouslySkipPermissions:true,installPermissionCallback:false} as ClaudeRuntimeQueryPolicy;
           if (
             permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) !== "bypassPermissions"
           ) {
@@ -14872,7 +14908,8 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
         );
 
         const routedCatalogFor = (live: ClaudeLiveQueryContext) =>
-          routeModelCatalog(modelCatalog, live.settingsCwd, live.launchArgSettings);
+// orchestration-bridge seam
+live.roleThread ? Effect.succeed(modelCatalog) : routeModelCatalog(modelCatalog, live.settingsCwd, live.launchArgSettings);
 
         const applySelectionLiveUnlocked = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
@@ -14933,6 +14970,8 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
+// orchestration-bridge seam
+const launch=yield* check(turnInput.threadId,turnInput.runtimePolicy.cwd);
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
@@ -14953,7 +14992,10 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
-          const mcpOverrides = claudeMcpQueryOverrides({
+// orchestration-bridge seam
+const mcpOverrides:ReturnType<typeof claudeMcpQueryOverrides> = launch ? {
+  mcpServers:{[launch.server.name]:{type:"http",url:launch.server.url,headers:launch.server.headers}},
+}:claudeMcpQueryOverrides({
             mcpSession,
             readOnlySandbox:
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
@@ -14972,6 +15014,9 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
+// orchestration-bridge seam
+if(existing?.nativeThreadId===nativeThreadId && existing.roleThread!==launch?.threadId)
+  return yield* RoleLaunch.failure("live Claude thread mismatch");
           // Continuations keep the live process regardless of selection; one the process can
           // run live still applies, so a thread that only wakes follows its model change.
           if (
@@ -15042,7 +15087,8 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
             existing.nativeThreadId === nativeThreadId &&
             existing.queryPolicyKey === queryPolicyKey &&
             !existing.stopping;
-          const readLaunchSettings = readClaudeLaunchArgSettings({
+// orchestration-bridge seam
+const readLaunchSettings = launch ? Effect.undefined : readClaudeLaunchArgSettings({
             settings: adapterOptions.settings,
             cwd: turnInput.runtimePolicy.cwd,
             fileSystem,
@@ -15051,7 +15097,8 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
           let launchArgSettings = reuseLaunchSettings
             ? existing.launchArgSettings
             : yield* readLaunchSettings;
-          let catalog = yield* routeModelCatalog(
+// orchestration-bridge seam
+let catalog = launch ? modelCatalog : yield* routeModelCatalog(
             modelCatalog,
             turnInput.runtimePolicy.cwd,
             launchArgSettings,
@@ -15103,7 +15150,8 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
                   Effect.as(existing.openedPermissionMode),
                   Effect.catchTags({
                     ClaudeAgentSdkQueryRunnerError: (error) =>
-                      existing.openedPermissionMode === "bypassPermissions"
+// orchestration-bridge seam
+!launch && existing.openedPermissionMode === "bypassPermissions"
                         ? existing.query
                             .setPermissionMode("default")
                             .pipe(Effect.as("default" as const))
@@ -15130,7 +15178,8 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
 
           if (reuseLaunchSettings) {
             launchArgSettings = yield* readLaunchSettings;
-            catalog = yield* routeModelCatalog(
+// orchestration-bridge seam
+catalog = launch ? modelCatalog : yield* routeModelCatalog(
               modelCatalog,
               turnInput.runtimePolicy.cwd,
               launchArgSettings,
@@ -15139,7 +15188,8 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
           }
 
           // Read before closing the live process so a bad path leaves it running.
-          const [appendSystemPromptFileText, toolSearchOverride] = yield* Effect.all(
+// orchestration-bridge seam
+const [appendSystemPromptFileText, toolSearchOverride] = launch ? [undefined,undefined] as const : yield* Effect.all(
             [
               readClaudeAppendSystemPromptFile({
                 settings: adapterOptions.settings,
@@ -15193,6 +15243,8 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
             mcpOverrides.sdkSettings,
           );
           const queryOptions = makeClaudeQueryOptions({
+// orchestration-bridge seam
+launch,
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
@@ -15302,6 +15354,8 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
           });
           const closed = yield* Deferred.make<void, never>();
           const context: ClaudeLiveQueryContext = {
+// orchestration-bridge seam
+...(launch ? {roleThread:launch.threadId}:{}),
             queryPolicy,
             nativeThreadId,
             settingsCwd: turnInput.runtimePolicy.cwd,
@@ -15601,6 +15655,8 @@ if (launch && turnInput.providerThread.appThreadId !== turnInput.threadId) retur
               ),
             );
             const needsSkillsBeforeMessage =
+// orchestration-bridge seam
+!launch &&
               promptUuid !== null &&
               !turnInput.resume &&
               (turnInput.message.attachments.length > 0 ||
@@ -15616,7 +15672,8 @@ if (launch && turnInput.providerThread.appThreadId !== turnInput.threadId) retur
               pdfBudgets.get(nativeThreadId)!,
               persistAttachmentBudget(nativeThreadId),
             );
-            const promptText = applyClaudePromptEffortPrefix(
+// orchestration-bridge seam
+const promptText = launch ? turnInput.message.text : applyClaudePromptEffortPrefix(
               turnInput.message.text,
               compileClaudeModelSelection(turnInput.modelSelection, modelCatalog).promptEffort,
             );
@@ -15669,7 +15726,8 @@ if (launch && turnInput.providerThread.appThreadId !== turnInput.threadId) retur
             const [querySession] = yield* Effect.all(
               [
                 openQuery(turnInput, nativeThreadId, queryPolicy),
-                promptUuid !== null && !needsSkillsBeforeMessage ? loadTurnSkills : Effect.void,
+// orchestration-bridge seam
+!launch && promptUuid !== null && !needsSkillsBeforeMessage ? loadTurnSkills : Effect.void,
               ],
               { concurrency: "unbounded" },
             );
@@ -15678,7 +15736,8 @@ if (launch && turnInput.providerThread.appThreadId !== turnInput.threadId) retur
               querySession.nativeThreadId,
               turnInput.appThread.title,
             );
-            const autoCompactWindow = yield* resolveAutoCompactWindow(
+// orchestration-bridge seam
+const autoCompactWindow = launch ? "" : yield* resolveAutoCompactWindow(
               querySession.settingsCwd,
               turnInput.modelSelection,
               querySession.launchArgSettings,
@@ -16241,7 +16300,8 @@ yield* check(turnInput.threadId);
             }
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
-            if (hasClaudeSkillMention(turnInput.message.text)) {
+// orchestration-bridge seam
+if(!launches.get(turnInput.threadId) && hasClaudeSkillMention(turnInput.message.text)) {
               const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
               if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
                 return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
@@ -16289,7 +16349,8 @@ yield* check(turnInput.threadId);
                 ? steerSelection
                 : undefined;
             const steerMessage = yield* makeClaudeUserMessageWithAttachments({
-              text: applyClaudePromptEffortPrefix(
+// orchestration-bridge seam
+text: launches.get(turnInput.threadId) ? turnInput.message.text : applyClaudePromptEffortPrefix(
                 turnInput.message.text,
                 (
                   liveSteerSelection ??

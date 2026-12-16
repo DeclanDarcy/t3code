@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- The v1 carrier is Windows-only.
 import { win32 as path } from "node:path";
-import type { ThreadId } from "@t3tools/contracts";
+import { mcpServerVariableRecord, type ResolvedMcpServer, type ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -16,6 +16,7 @@ import { Refusal, isRefusal, reason } from "./refusal.ts";
 import { lexical, noLinks, pathRules, validGlob, windowsNames } from "./rolePaths.ts";
 
 export { windowsNames };
+export {preToolUse} from "./roleHook.ts";
 const text = Schema.String.check(Schema.makeFilter((value) => !!value.trim() && !/[\uD800-\uDFFF]/u.test(value)));
 const common = {
   version: Schema.Literal(1),
@@ -194,7 +195,7 @@ const load = Effect.fn("OrchestrationBridge.loadLaunch")(function* (
   });
 });
 
-export type Activation = Effect.Success<ReturnType<typeof load>>;
+export type Activation = NonNullable<Effect.Success<ReturnType<Effect.Success<ReturnType<typeof make>>>>>;
 export type CodexActivation = Extract<Activation,{provider:"codex"}>;
 export type ClaudeActivation = Extract<Activation,{provider:"claude"}>;
 
@@ -202,6 +203,7 @@ export const make = Effect.fn("OrchestrationBridge.launches")(function* (
   projection: Option.Option<Projection>,
   instance: string,
   loadNames: () => Promise<ReturnType<typeof windowsNames>>,
+  readSession: (id:ThreadId)=>Effect.Effect<{readonly threadId:ThreadId; readonly tools?: {readonly servers: readonly ResolvedMcpServer[]}} | undefined>,
 ) {
   const policy = yield* Effect.serviceOption(OrchestrationBridgePolicy);
   const state: PolicyLoadState = Option.getOrUndefined(policy)?.policyState ?? {_tag:"unset"};
@@ -230,7 +232,18 @@ export const make = Effect.fn("OrchestrationBridge.launches")(function* (
     if (decision.kind === "deny_all") return yield* failure(decision.reason);
     if (state._tag !== "loaded" || !roleSlug.test(decision.role) || RESERVED_ORCHESTRATION_ROLES.has(decision.role))
       return yield* failure("invalid managed role");
-    return yield* load(state,decision.role,threadId,provider,instance,cwd,home,names);
+    const launch=yield* load(state,decision.role,threadId,provider,instance,cwd,home,names);
+    const session=yield* readSession(threadId);
+    const name="orchestration-"+decision.role;
+    const servers=session?.tools?.servers.filter((server)=>server.name===name);
+    const transport=servers?.[0]?.transport;
+    if(session?.threadId!==threadId || servers?.length!==1 || transport?.type!=="http")
+      return yield* failure("missing or ambiguous role MCP server");
+    const ids=transport.headers.filter(h=>h.name.toLowerCase()==="x-orchestration-thread");
+    if(ids.length!==1 || ids[0]?.value!==threadId)
+      return yield* failure("role MCP thread header mismatch");
+    const server={name,url:transport.url,headers:mcpServerVariableRecord(transport.headers)};
+    return {...launch,server};
   });
 });
 
@@ -245,7 +258,8 @@ export function session<P extends Activation["provider"]>(
     const launch = yield* admit(id,provider,cwd === undefined && id ? bindings.get(id)?.cwd : cwd,home,source);
     if (!id) return undefined;
     const previous = bindings.get(id);
-    if (bindings.has(id) && (previous?.hash !== launch?.hash || previous?.directory !== launch?.directory))
+    if (bindings.has(id) && (previous?.hash !== launch?.hash || previous?.directory !== launch?.directory ||
+      JSON.stringify(previous?.server)!==JSON.stringify(launch?.server)))
       return yield* failure("live launch context changed");
     // load verified the discriminant against this adapter, not the requested model.
     const current = launch as Launch | undefined;

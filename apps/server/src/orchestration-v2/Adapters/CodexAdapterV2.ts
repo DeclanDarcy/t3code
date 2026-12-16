@@ -1837,7 +1837,7 @@ function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
 
 function codexThreadRuntimeParams(input: {
 // orchestration-bridge seam
-readonly launch?: RoleLaunch.CodexActivation | undefined;
+readonly launch?: (RoleLaunch.CodexActivation & {readonly disabledSkills:readonly string[]}) | undefined;
 readonly resume?: boolean;
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
@@ -1849,10 +1849,33 @@ readonly resume?: boolean;
 // orchestration-bridge seam
 readonly sandbox?: "read-only" | "workspace-write";
 readonly approvalPolicy?: "never";
+readonly developerInstructions?:string;
+readonly baseInstructions?:string;
   readonly cwd?: string;
   readonly model?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
+// orchestration-bridge seam
+if (input.launch) {
+const {codex,server,cwd}=input.launch;
+const {config,...permissions} = RoleLaunch.threadPermissions(codex,input.resume === true);
+return {
+...permissions, cwd,
+developerInstructions:codex.developerInstructions,baseInstructions:codex.baseInstructions,
+...(input.modelSelection ? {model:input.modelSelection.model}:{}),
+config:{
+...(input.reasoningEffort === undefined ? {} : {model_reasoning_effort:input.reasoningEffort}),
+...config,
+web_search:"disabled",
+"features.multi_agent":false,"features.multi_agent_v2":false,
+"features.image_generation":false,"features.goals":false,"features.plugins":false,
+"features.apps":false,"features.sleep_tool":false,"features.shell_tool":codex.shellTool,
+"agents.enabled":false,"tools.update_plan.enabled":false,project_doc_max_bytes:0,
+skills:{config:input.launch.disabledSkills.map(name=>({name,enabled:false}))},
+mcp_servers:{[server.name]:{url:server.url,http_headers:server.headers,omit_tools_from:["code_mode","deferred"]}},
+},
+};
+}
   const { mcpSession } = input;
   const t3Server =
     mcpSession === undefined
@@ -1886,20 +1909,6 @@ readonly approvalPolicy?: "never";
             omit_tools_from: ["code_mode", "deferred"],
           },
         };
-// orchestration-bridge seam
-if (input.launch) {
-const {config,...permissions} = RoleLaunch.threadPermissions(input.launch.codex,input.resume === true);
-return {
-...permissions, cwd:input.launch.cwd,
-...(input.modelSelection ? {model:input.modelSelection.model}:{}),
-config:{
-...CODEX_THREAD_CONFIG,
-...(input.reasoningEffort === undefined ? {} : {model_reasoning_effort:input.reasoningEffort}),
-...mcpServerConfig,
-...config,
-},
-};
-}
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
@@ -2379,7 +2388,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
 // orchestration-bridge seam
 const admit = yield* RoleLaunch.make(yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2),serverConfig.baseDir,
-async () => RoleLaunch.windowsNames((await import("koffi")).default.load("kernel32.dll")));
+async () => RoleLaunch.windowsNames((await import("koffi")).default.load("kernel32.dll")), mcpSessions.read);
   const continuationRequests = adapterOptions.continuationRequests;
   // Codex restarts a thread's MCP servers on each resume, and an idle thread or app-server
   // is released after minutes, so a server that keeps failing would repeat its notice.
@@ -2577,6 +2586,17 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
               }),
             );
         // Read per thread: a workspace's project config can add its own servers.
+// orchestration-bridge seam
+const withSkillsDisabled = Effect.fn("CodexAdapterV2.disableRoleSkills")(function* (launch:RoleLaunch.CodexActivation | undefined){
+ if (!launch) return undefined;
+ const response=yield* client.request("skills/list",{cwds:[launch.cwd],forceReload:true}).pipe(
+   withAppServerDeadline("skills/list"),
+   Effect.mapError(()=>RoleLaunch.failure("Codex skill list unavailable")),
+ );
+ const entry=response.data[0];
+ if(response.data.length!==1 || !entry || entry.errors.length) return yield* RoleLaunch.failure("Codex skill list incomplete");
+ return {...launch,disabledSkills:[...new Set(entry.skills.map(skill=>skill.name))]};
+});
         const readStdioMcpServers = (cwd: string | null | undefined) =>
           ensureInitialized.pipe(
             Effect.andThen(
@@ -4529,11 +4549,13 @@ if (task.model === null && !launches.get(input.context.input.threadId)) {
             | ProviderAdapter.ProviderAdapterV2TurnInput
             | ProviderAdapter.ProviderAdapterV2SteerInput,
             "message"
-          >,
+// orchestration-bridge seam
+> & {readonly threadId?:ThreadId},
         ) {
           const inputItems: Array<CodexSchema.V2TurnStartParams__UserInput> = [];
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: codexSkillMentionText(turnInput.message.text),
+// orchestration-bridge seam
+text:turnInput.threadId && launches.get(turnInput.threadId)?turnInput.message.text:codexSkillMentionText(turnInput.message.text),
             attachments: turnInput.message.attachments,
             resolveExtractedTextPath: (path) =>
               DocumentText.resolveExtractedTextPath(path).pipe(
@@ -8744,7 +8766,7 @@ const launch = yield* checkTurn(turnInput);
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
 // orchestration-bridge seam
-launch, resume:true,
+launch:yield* withSkillsDisabled(launch),resume:true,
                   threadId: turnInput.threadId,
                   mcpSession,
                   stdioMcpServers,
@@ -9153,13 +9175,16 @@ check(providerThread.appThreadId).pipe(Effect.flatMap((launch) => request.pipe(
               Effect.all([
                 readMcpSession(providerThread.appThreadId),
                 readStdioMcpServers(undefined),
+// orchestration-bridge seam
+withSkillsDisabled(launch),
               ]).pipe(
-                Effect.flatMap(([mcpSession, stdioMcpServers]) =>
+// orchestration-bridge seam
+Effect.flatMap(([mcpSession, stdioMcpServers, admitted]) =>
                   resumeNativeThread(threadId, stdioMcpServers, {
                     excludeTurns: true,
                     ...codexThreadRuntimeParams({
 // orchestration-bridge seam
-launch, resume:true,
+launch:admitted,resume:true,
                       threadId: providerThread.appThreadId,
                       mcpSession,
                       stdioMcpServers,
@@ -9345,7 +9370,7 @@ launch, resume:true,
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
 // orchestration-bridge seam
-launch,
+launch:yield* withSkillsDisabled(launch),
                       threadId: threadInput.threadId,
                       mcpSession,
                       stdioMcpServers,
@@ -9401,7 +9426,7 @@ if (launch && threadInput.providerThread.appThreadId !== appThreadId) return yie
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
 // orchestration-bridge seam
-launch, resume:true,
+launch:yield* withSkillsDisabled(launch),resume:true,
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   stdioMcpServers,
@@ -9673,7 +9698,8 @@ yield* checkTurn(turnInput);
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.
               const sentContext = (yield* Ref.get(additionalContextByThread)).get(threadId);
-              const unsentNotes = (turnInput.appContext ?? []).filter(
+              // orchestration-bridge seam
+              const unsentNotes = (launches.get(turnInput.threadId) ? [] : turnInput.appContext ?? []).filter(
                 (entry) => sentContext?.[entry.key]?.value !== entry.text,
               );
               // Register before sending: Codex can record the steer before it answers the request.
@@ -10648,7 +10674,7 @@ const launch = yield* check(threadInput.providerThread.appThreadId);
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
 // orchestration-bridge seam
-launch, resume:true,
+launch:yield* withSkillsDisabled(launch),resume:true,
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     stdioMcpServers,
@@ -10705,7 +10731,7 @@ const launch = yield* check(threadInput.targetThreadId,threadInput.runtimePolicy
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
 // orchestration-bridge seam
-launch,
+launch:yield* withSkillsDisabled(launch),
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
                   stdioMcpServers,

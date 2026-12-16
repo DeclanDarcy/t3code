@@ -1505,13 +1505,9 @@ if ((providerThread.driver === "codex" || providerThread.driver === "claudeAgent
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const messageText = withMessageSenderNote(
-        providerMessage,
-        projectComposerContextForProvider({
-          text: providerMessage.text,
-          records: providerMessage.context?.records ?? [],
-        }),
-      );
+// orchestration-bridge seam
+const projectedText=projectComposerContextForProvider({text:providerMessage.text,records:providerMessage.context?.records??[]});
+const messageText=RoleLaunch.managed(projection.thread)?projectedText:withMessageSenderNote(providerMessage,projectedText);
       const slashCommand = isSlashCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||
