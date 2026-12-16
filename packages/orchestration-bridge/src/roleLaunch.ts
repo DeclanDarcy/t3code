@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { ORCHESTRATION_TAG, RESERVED_ORCHESTRATION_ROLES } from "./constants.ts";
+import { ORCHESTRATION_TAG, ORCHESTRATION_ROLE_TAG_PREFIX, RESERVED_ORCHESTRATION_ROLES } from "./constants.ts";
 import { refuse } from "./neonFiles.ts";
 import { evaluateThreadToolPolicy, OrchestrationBridgePolicy, roleSlug, type PolicyLoadState } from "./policy.ts";
 import { Refusal, isRefusal, reason } from "./refusal.ts";
@@ -142,6 +142,17 @@ type Projection = {
   readonly findThread: (id: ThreadId) => Effect.Effect<Subject | null, { readonly _tag: string }>;
 };
 export const failure = (detail: string) => new Refusal({message:"Orchestration launch check: " + detail});
+export const checkForkSource = Effect.fn("OrchestrationBridge.checkForkSource")(function* (
+  store:Projection, source:ThreadId | null,
+) {
+  if (!source) return yield* failure("fork source unavailable");
+  const row = yield* store.findThread(source).pipe(
+    Effect.catchCause(() => Effect.fail(failure("fork source unavailable"))),
+  );
+  if (!row) return yield* failure("fork source unavailable");
+  if (row.tags?.some((tag) => tag.startsWith(ORCHESTRATION_ROLE_TAG_PREFIX)))
+    return yield* failure("fork refused");
+});
 export const beforePrompt = (cause:unknown) =>
   reason(cause) === undefined ? {} : {refusedBeforePrompt:true as const};
 
@@ -177,7 +188,7 @@ const load = Effect.fn("OrchestrationBridge.loadLaunch")(function* (
         const writer = values.codex.sandboxMode === "workspace-write";
         if (writer ? !writes.some((p,i) => rules.same(p,directory) && rules.same(lexical(roots[i]!), binding.cwd)) : writes.length !== 0)
           refuse("Codex sandbox mode, writable roots and cwd disagree");
-        return {...binding, provider:values.provider, codex:values.codex} as const;
+        return {...binding, provider:values.provider, codex:values.codex, same:rules.same} as const;
       }
       const options = values.claude;
       if (!writes.length && options.tools.some((tool) => tool === "Write" || tool === "Edit"))
@@ -210,25 +221,22 @@ export const make = Effect.fn("OrchestrationBridge.launches")(function* (
   const store = Option.getOrUndefined(projection);
   let loadedNames: ReturnType<typeof loadNames> | undefined;
   const names = () => (loadedNames ??= loadNames());
-  const lookup = Effect.fn("OrchestrationBridge.roleThread")(function* (id: ThreadId | null, source = false) {
+  const lookup = Effect.fn("OrchestrationBridge.roleThread")(function* (id: ThreadId | null) {
     if (!store && Option.isNone(policy)) return undefined;
     if (!id || !store) return yield* failure("thread projection unavailable");
     const row = yield* store.findThread(id).pipe(Effect.catchCause(() => Effect.fail(failure("thread lookup failed"))));
-    if (!row || (!source && row.deletedAt !== null)) return yield* failure("thread not found");
+    if (!row || row.deletedAt !== null) return yield* failure("thread not found");
     return row;
   });
   return Effect.fn("OrchestrationBridge.admit")(function* (
     threadId: ThreadId | null, provider: "codex" | "claude",
     cwd: string | null | undefined, home?: string, source?: ThreadId | null,
   ) {
+    if (source !== undefined && store) yield* checkForkSource(store,source);
     const row = yield* lookup(threadId);
     if (!row || !threadId) return undefined;
     const decision = evaluateThreadToolPolicy(state,row.tags ?? []);
-    if (decision.kind === "unmanaged") {
-      if (source !== undefined && (yield* lookup(source,true))?.tags?.includes(ORCHESTRATION_TAG))
-        return yield* failure("role to unmanaged fork refused");
-      return undefined;
-    }
+    if (decision.kind === "unmanaged") return undefined;
     if (decision.kind === "deny_all") return yield* failure(decision.reason);
     if (state._tag !== "loaded" || !roleSlug.test(decision.role) || RESERVED_ORCHESTRATION_ROLES.has(decision.role))
       return yield* failure("invalid managed role");

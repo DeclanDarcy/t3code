@@ -10,7 +10,11 @@ Unverified at commit: the offline seed marker was not yet present. Not a qualifi
 
 ## Questions
 
-### [scope] May B5 update the TF8 fork expectations in `apps/server/src/provider/Drivers/Neon.test.ts`? Which cross-provider cases are covered by E1?
+### Settled TF8 scope question (`fd4f7bc13c`)
+
+**Answer and change.** “OPO ruling on the builder's TF8 fork question” in `b5-design/DECISIONS.md`, items 1–3: Claude and Codex destinations refuse any current `orchestration-role:*` source, independently of its provider, policy, general tag, prior run or target tags. Antigravity destinations remain outside B5. The only change in `apps/server/src/provider/Drivers/Neon.test.ts` is the Codex-destination expectation at base :2009. For the TF8 rows with a role tag it checks one failed attempt, the launch refusal, no target open, no delivered history and no target turn. The general-tag-only control and the Antigravity cases keep their original expectations.
+
+**Original [scope] question:** May B5 update the TF8 fork expectations in `apps/server/src/provider/Drivers/Neon.test.ts`? Which cross-provider cases are covered by E1?
 
 At base `06782639edf63f61b5bb1552d7a78918545689e8`, `Neon.test.ts:1987,1996–2012` runs a parent, adds `orchestration` and `orchestration-role:implementer`, forks, removes both tags on the target, and dispatches to Codex. It requires completion, one Codex open and delivery of “Visible parent history”. The normal policy includes implementer (`packages/orchestration-bridge/src/testdata/neon.txt:8`). The fixture dispatches real fork and tag commands (:346–374) and substitutes a capturing Codex adapter (:208–212). Other Codex rows (:1986,1989–1990) use unset policy, no role tag or multiple role tags. The reverse case (:2025–2043) explicitly requires a managed Codex implementer's history to reach an unmanaged Antigravity target.
 

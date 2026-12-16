@@ -1133,23 +1133,25 @@ role?:{readonly instance:string;readonly threadId:ThreadId},
   ) {
     const fileSystem = yield* FileSystem.FileSystem;
     const opened: Array<ClaudeAdapterV2.ClaudeAgentSdkQueryOptions> = [];
+    const offered:unknown[]=[];
+    let allocation=0;
     const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
       instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
       settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs },
-      environment: {},
+      environment: role ? {ENABLE_TOOL_SEARCH:"true"} : {},
 attachmentsDir:role ? NodePath.join(role.instance,"userdata","attachments") : yield* fileSystem.makeTempDirectoryScoped({prefix:"t3-claude-append-"}),
       fileSystem,
       path: yield* Path.Path,
       random: yield* SecureRandom.SecureRandom,
       idAllocator: yield* IdAllocator.IdAllocatorV2,
       queryRunner: {
-        allocateSessionId: Effect.succeed("native-thread-claude-append-file"),
+        allocateSessionId: Effect.sync(()=>role ? "native-role-"+(++allocation) : "native-thread-claude-append-file"),
         open: (input) =>
           Effect.sync(() => {
             opened.push(input.options);
             return {
               messages: Stream.never,
-              offer: () => Effect.void,
+              offer: (message) => Effect.sync(()=>{offered.push(message);}),
               setModel: () => Effect.void,
               applyFlagSettings: () => Effect.void,
               setPermissionMode: () => Effect.void,
@@ -1173,12 +1175,12 @@ attachmentsDir:role ? NodePath.join(role.instance,"userdata","attachments") : yi
         assertComplete: Effect.void,
       },
     });
+    const send=Effect.fnUntraced(function* (threadId:ThreadId, cwd:string){
     const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
       runtimeMode: "full-access",
       interactionMode: "default",
       cwd,
     });
-const threadId=role?.threadId ?? ThreadId.make("thread-claude-append-file");
     if (disabledSkills.length > 0) {
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("environment-claude-append-file"),
@@ -1193,7 +1195,7 @@ const threadId=role?.threadId ?? ThreadId.make("thread-claude-append-file");
     }
     const runtime = yield* adapter.openSession({
       threadId,
-      providerSessionId: ProviderSessionId.make("provider-session-claude-append-file"),
+      providerSessionId: ProviderSessionId.make(role ? "session-"+threadId : "provider-session-claude-append-file"),
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
       runtimePolicy,
     });
@@ -1215,7 +1217,9 @@ const threadId=role?.threadId ?? ThreadId.make("thread-claude-append-file");
         }),
       )
       .pipe(Effect.exit);
-    return { exit, opened };
+    return { exit,opened,offered,runtime,providerThread };
+    });
+    return {...yield* send(role?.threadId ?? ThreadId.make("thread-claude-append-file"),cwd),send};
   });
 
 it.effect.runIf(HostProcess.Platform.defaultValue()==="win32")(
@@ -1241,12 +1245,26 @@ it.effect.runIf(HostProcess.Platform.defaultValue()==="win32")(
       systemPromptMode:"custom",systemPromptText:"separate",tools:["Read"],readRoots:null,writeRoots:[],
     }});
     const writer=yield* run(first);
-    const reader=yield* run(second);
+    const reader=yield* writer.send(second.threadId,second.cwd);
     assert.isTrue(Exit.isSuccess(writer.exit));
     assert.isTrue(Exit.isSuccess(reader.exit));
+    const forkFailure=yield* Effect.flip(reader.runtime.forkThread({
+      sourceProviderThread:writer.providerThread,targetThreadId:second.threadId,
+      runtimePolicy:{...CLAUDE_TEST_RUNTIME_POLICY,cwd:second.cwd},
+    }));
+    assert.equal(Neon.reason(forkFailure),"Orchestration launch check: fork refused");
     const options=writer.opened[0]!;
     assert.deepEqual(options.systemPrompt,{type:"preset",preset:"claude_code",append:"prefix\r\n"});
-    assert.equal(reader.opened[0]!.systemPrompt,"separate");
+    assert.equal(reader.opened[1]!.systemPrompt,"separate");
+    assert.deepEqual(reader.opened[1]!.tools,["Read"]);
+    assert.deepEqual(reader.opened[1]!.mcpServers,{"orchestration-implementer":{
+      type:"http",url:"http://role.invalid",headers:{"X-Orchestration-Thread":second.threadId}}});
+    assert.lengthOf(writer.offered,2);
+    for (const packet of writer.offered) {
+      assert.include(JSON.stringify(packet),"What is the sentinel?");
+      assert.notInclude(JSON.stringify(packet),"prefix");
+      assert.notInclude(JSON.stringify(packet),"separate");
+    }
     assert.deepEqual(options.tools,claude.tools);
     assert.deepEqual(options.disallowedTools,["Agent"]);
     assert.deepEqual(options.settingSources,[]);
@@ -1259,6 +1277,7 @@ it.effect.runIf(HostProcess.Platform.defaultValue()==="win32")(
     assert.isUndefined(options.hooks?.SubagentStart);
     assert.include(options.settings,{autoMemoryEnabled:false});
     assert.include(options.env,{CLAUDE_CODE_DISABLE_AUTO_MEMORY:"1",ENABLE_CLAUDEAI_MCP_SERVERS:"false"});
+    assert.isUndefined(options.env?.ENABLE_TOOL_SEARCH);
     assert.deepEqual(options.mcpServers,{"orchestration-implementer":{
         type:"http",url:"http://role.invalid",headers:{"X-Orchestration-Thread":first.threadId}}});
     const hook=options.hooks!.PreToolUse![0]!.hooks[0]!;

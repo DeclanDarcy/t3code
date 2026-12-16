@@ -2006,6 +2006,12 @@ it.live.each([
           provider === "codex" ? otherSelection : modelSelection,
         );
         const result = yield* h.settle(target);
+        if (provider === "codex" && tags.length > 0) {
+          expectRefusal(result, launch + "fork refused", true);
+          expect(h.otherOpen).not.toHaveBeenCalled();
+          expect(yield* h.otherTurns).toEqual([]);
+          return;
+        }
         expect(result.runs[0]?.status).toBe("completed");
         if (provider === "codex") {
           expect(h.otherOpen).toHaveBeenCalledTimes(1);

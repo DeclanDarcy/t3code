@@ -2585,7 +2585,6 @@ yield* check(input.threadId,input.runtimePolicy.cwd);
                 },
               }),
             );
-        // Read per thread: a workspace's project config can add its own servers.
 // orchestration-bridge seam
 const withSkillsDisabled = Effect.fn("CodexAdapterV2.disableRoleSkills")(function* (launch:RoleLaunch.CodexActivation | undefined){
  if (!launch) return undefined;
@@ -2594,9 +2593,10 @@ const withSkillsDisabled = Effect.fn("CodexAdapterV2.disableRoleSkills")(functio
    Effect.mapError(()=>RoleLaunch.failure("Codex skill list unavailable")),
  );
  const entry=response.data[0];
- if(response.data.length!==1 || !entry || entry.errors.length) return yield* RoleLaunch.failure("Codex skill list incomplete");
+ if(response.data.length!==1 || !entry || !launch.same(entry.cwd,launch.cwd) || entry.errors.length) return yield* RoleLaunch.failure("Codex skill list incomplete");
  return {...launch,disabledSkills:[...new Set(entry.skills.map(skill=>skill.name))]};
 });
+        // Read per thread: a workspace's project config can add its own servers.
         const readStdioMcpServers = (cwd: string | null | undefined) =>
           ensureInitialized.pipe(
             Effect.andThen(

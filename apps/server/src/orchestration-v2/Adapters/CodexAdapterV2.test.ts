@@ -940,6 +940,8 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
       const {fs,path,home,instance,temp} = fixture;
       const one = yield* fixture.launch("one");
       const two = yield* fixture.launch("two");
+      const stock = yield* fixture.launch("stock");
+      fixture.tags.set(stock.threadId,[]);
       const reply = "Nobody answers here. Use ask.";
       const report = "Nobody answers here. Put your question in your report or decision.";
       const codex = {
@@ -963,11 +965,11 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           if (!frame.method) { yield* Queue.offer(responses,frame.error ?? frame.result); return; }
           calls.push(frame);
           if (frame.id === undefined) return;
-          const id = frame.params.cwd === two.cwd ? "native-two":"native-one";
+          const id = frame.params.cwd === two.cwd ? "native-two":frame.params.cwd===stock.cwd?"native-stock":"native-one";
           const method = frame.method === "thread/fork" ? "thread/start":frame.method;
           const entry = codexReplayPreamble({nativeThreadId:id,nativeTurnId:"turn-"+id,prompt:"packet"})
             .find((e)=>e.type === "emit_inbound" && e.label === method);
-          const result = method === "skills/list" ? {data:[{cwd:one.cwd,errors:[],skills:[
+          const result = method === "skills/list" ? {data:[{cwd:(frame.params.cwds as string[])[0],errors:[],skills:[
             {name:"sentinel",scope:"user",path:path.join(temp,"SKILL.md"),enabled:true,description:"test"}
           ]}]} : method === "config/read" ? {config:{},origins:{}}
           : method === "thread/resume" ? {thread:{id:frame.params.threadId,updatedAt:1782622440}}
@@ -1056,15 +1058,21 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
       yield* refused(open);
       yield* mcp.set(originalSession);
       const runtime = yield* open;
+      const source = yield* runtime.ensureThread(start(stock));
       const first = yield* runtime.ensureThread(start(one));
       const fork = {...start(two),sourceProviderThread:first,targetThreadId:two.threadId};
       const targetTags = fixture.tags.get(two.threadId)!;
       fixture.tags.set(two.threadId,[]);
       yield* refused(runtime.forkThread(fork));
       fixture.tags.set(two.threadId,targetTags);
-      yield* refused(runtime.forkThread(fork));
+      const fromStock={...fork,sourceProviderThread:source};
+      yield* refused(runtime.forkThread(fromStock));
       yield* two.write(other);
-      const second = yield* runtime.forkThread(fork);
+      yield* refused(runtime.forkThread(fork));
+      fixture.tags.set(stock.threadId,["orchestration-role:unlisted"]);
+      yield* refused(runtime.forkThread(fromStock));
+      fixture.tags.set(stock.threadId,["orchestration"]);
+      const second = yield* runtime.forkThread(fromStock);
       const request = (method:string) => calls.filter((call)=>call.method===method).at(-1)!.params;
       assert.equal(request("thread/start").sandbox,"workspace-write");
       assert.equal(request("thread/start").approvalPolicy,"never");
