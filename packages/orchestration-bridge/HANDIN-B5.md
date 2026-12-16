@@ -1,8 +1,16 @@
 # Fork B5
 
-Base verified: `o-fork-b5` at `06782639edf63f61b5bb1552d7a78918545689e8`. Stopped before the P-1/P-2 candidate under `b5-design/BRIEF.md:157–162`.
+Base verified: `o-fork-b5` at `06782639edf63f61b5bb1552d7a78918545689e8`.
+
+## Candidate for P-1/P-2
+
+`454de3cdce0f938984f2fa28edb4eb9c70299095` — launch-file v1 reader and admission, Codex start/fork mode, read-only loads, per-turn sandbox, approval and question handling. The candidate's native test is in `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts` under `B5 orchestration_thread_launch`.
+
+Unverified at commit: the offline seed marker was not yet present. Not a qualification or a P9 release. Live probes belong to the OPO.
 
 ## Questions
+
+Both questions below were recorded at `e483e6d908` and settled by “OPO rulings on the builder's first questions” in `b5-design/DECISIONS.md`: exact three-key pattern objects, and the OPO-seeded B5 store for offline frozen installs.
 
 ### [derivation] What exact JSON does A4d emit for `protected.patterns`, and what makes an entry valid?
 
