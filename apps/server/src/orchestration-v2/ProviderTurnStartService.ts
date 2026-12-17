@@ -2798,7 +2798,14 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
+          // orchestration-bridge seam
+          const managedClaudeHistory =
+            managed && session.driver === "claudeAgent" && delivery.context !== "";
+          const context = (
+            managedClaudeHistory
+              ? [restartNote, delivery.context, sideChatContext]
+              : [delivery.context, sideChatContext, restartNote]
+          )
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -2818,10 +2825,9 @@ export const layer: Layer.Layer<
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
           // orchestration-bridge seam
-          const packet =
-            managed && session.driver === "claudeAgent" && delivery.context !== ""
-              ? `[Current user; user_message]\n${requestText}`
-              : requestText;
+          const packet = managedClaudeHistory
+            ? `[Current user; user_message]\n${requestText}`
+            : requestText;
           const text = slashCommand
             ? userText
             : withInlineContext(context, packet, unframedHistory);
