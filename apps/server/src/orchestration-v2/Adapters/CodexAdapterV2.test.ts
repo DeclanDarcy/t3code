@@ -935,7 +935,7 @@ function withReplayRequestId(
 
 describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
   it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
-    "openSession, ensureThread, startTurn, resumeThread and forkThread enforce E1/E6/E7 per thread",
+    "openSession, ensureThread, startTurn, resumeTurn, resumeThread and forkThread enforce E1/E6/E7 per thread",
     () =>
       Effect.gen(function* () {
         const fixture = yield* CodexAdapterV2Testkit.roleFixture(CODEX_TEST_MODEL_SELECTION);
@@ -1373,6 +1373,9 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
         assert.isFalse(events.some((event) => event.type === "runtime_request.updated"));
         yield* fs.remove(one.file);
         yield* refused(runtime.startTurn(turn(one, first)));
+        const { message, ...resume } = turn(one, first);
+        assert.isDefined(runtime.resumeTurn);
+        yield* refused(runtime.resumeTurn({ ...resume, messageId: message.messageId }));
         yield* refused(runtime.resumeThread({ ...start(one), providerThread: first }));
         yield* refused(runtime.ensureThread(start(one)));
         yield* Queue.end(input);

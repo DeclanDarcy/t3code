@@ -1213,20 +1213,17 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
         modelSelection: CLAUDE_TEST_MODEL_SELECTION,
         runtimePolicy,
       });
-      const exit = yield* runtime
-        .startTurn(
-          makeClaudeTestTurnInput({
-            threadId,
-            providerThread,
-            now: yield* DateTime.now,
-            attemptId: RunAttemptId.make("attempt-claude-append-file"),
-            text: "What is the sentinel?",
-            attachments: [],
-            runtimePolicy,
-          }),
-        )
-        .pipe(Effect.exit);
-      return { exit, opened, offered, runtime, providerThread };
+      const turn = makeClaudeTestTurnInput({
+        threadId,
+        providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-claude-append-file"),
+        text: "What is the sentinel?",
+        attachments: [],
+        runtimePolicy,
+      });
+      const exit = yield* runtime.startTurn(turn).pipe(Effect.exit);
+      return { exit, opened, offered, runtime, providerThread, turn };
     });
     return {
       ...(yield* send(role?.threadId ?? ThreadId.make("thread-claude-append-file"), cwd)),
@@ -1235,7 +1232,7 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
   });
 
   it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
-    "B5 orchestration_thread_launch → Claude openSession, ensureThread, startTurn, PreToolUse and read log",
+    "B5 orchestration_thread_launch → Claude openSession, ensureThread, startTurn, forkThread, resumeThread, resumeTurn, PreToolUse and read log",
     () =>
       Effect.gen(function* () {
         const fixture = yield* roleFixture(CLAUDE_TEST_MODEL_SELECTION);
@@ -1408,6 +1405,19 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
         yield* fs.remove(first.log);
         yield* fs.makeDirectory(first.log);
         yield* call("Read", { file_path: "real.txt" }, false);
+        const { message, ...resume } = reader.turn;
+        yield* reader.runtime.resumeThread(resume);
+        yield* fs.remove(second.file);
+        const loadFailure = yield* Effect.flip(reader.runtime.resumeThread(resume));
+        assert.isDefined(reader.runtime.resumeTurn);
+        const turnFailure = yield* Effect.flip(
+          reader.runtime.resumeTurn({ ...resume, messageId: message.messageId }),
+        );
+        for (const failure of [loadFailure, turnFailure]) {
+          assert.match(Neon.reason(failure) ?? "", /launch file missing or unreadable/);
+        }
+        assert.lengthOf(writer.opened, 2);
+        assert.lengthOf(writer.offered, 2);
       }).pipe(
         Effect.scoped,
         Effect.provide(
