@@ -1839,6 +1839,33 @@ function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
     .map(([name]) => name);
 }
 
+// orchestration-bridge seam
+function roleMcpOverrides(
+  server: RoleLaunch.CodexActivation["server"],
+  others: readonly string[],
+): Readonly<Record<string, Schema.Json>> {
+  const role = {
+    enabled: true,
+    url: server.url,
+    http_headers: server.headers,
+    omit_tools_from: ["code_mode", "deferred"],
+  };
+  // Codex splits overrides at every dot, and parent/child overrides may race.
+  // A literal dotted name needs a single table, including the role entry.
+  if (others.some((name) => name.includes("."))) {
+    return {
+      mcp_servers: {
+        ...Object.fromEntries(others.map((name) => [name, { enabled: false }])),
+        [server.name]: role,
+      },
+    };
+  }
+  return {
+    ...Object.fromEntries(others.map((name) => [`mcp_servers.${name}.enabled`, false])),
+    [`mcp_servers.${server.name}`]: role,
+  };
+}
+
 function codexThreadRuntimeParams(input: {
   // orchestration-bridge seam
   readonly launch?:
@@ -1846,7 +1873,7 @@ function codexThreadRuntimeParams(input: {
     | undefined;
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
-  readonly stdioMcpServers?: ReadonlyArray<string>;
+  readonly mcpOverrideNames: ReadonlyArray<string>;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly reasoningEffort?: string | undefined;
@@ -1887,13 +1914,7 @@ function codexThreadRuntimeParams(input: {
         "tools.update_plan.enabled": false,
         project_doc_max_bytes: 0,
         skills: { config: input.launch.disabledSkills.map((name) => ({ name, enabled: false })) },
-        mcp_servers: {
-          [server.name]: {
-            url: server.url,
-            http_headers: server.headers,
-            omit_tools_from: ["code_mode", "deferred"],
-          },
-        },
+        ...roleMcpOverrides(server, input.mcpOverrideNames),
       },
     };
   }
@@ -1945,7 +1966,8 @@ function codexThreadRuntimeParams(input: {
             [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
             ...Object.fromEntries(
-              (input.stdioMcpServers ?? [])
+              // orchestration-bridge seam
+              input.mcpOverrideNames
                 // Codex can apply overlapping parent and child overrides in either order.
                 .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
                 .map((name) => [
@@ -2635,23 +2657,54 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             disabledSkills: [...new Set(entry.skills.map((skill) => skill.name))],
           };
         });
-        // Read per thread: a workspace's project config can add its own servers.
-        const readStdioMcpServers = (cwd: string | null | undefined) =>
-          ensureInitialized.pipe(
-            Effect.andThen(
-              client.request("config/read", {
-                ...(cwd == null ? {} : { cwd }),
-                includeLayers: false,
-              }),
-            ),
-            Effect.map((response) => codexStdioMcpServerNames(response.config.mcp_servers)),
-            Effect.catch(() =>
-              Effect.logDebug("Codex config read failed.").pipe(
-                Effect.as<ReadonlyArray<string>>([]),
-              ),
-            ),
-            withAppServerDeadline("config/read"),
-          );
+        // orchestration-bridge seam
+        const readRoleConfig = Effect.fn("CodexAdapterV2.readRoleConfig")(function* (
+          launch: RoleLaunch.CodexActivation,
+        ) {
+          const { config } = yield* client
+            .request("config/read", { cwd: launch.cwd, includeLayers: false })
+            .pipe(
+              withAppServerDeadline("config/read"),
+              Effect.mapError(() => RoleLaunch.failure("Codex config unavailable")),
+            );
+          const servers = config.mcp_servers;
+          if (servers === undefined) return { config, names: [] };
+          if (servers === null || typeof servers !== "object" || Array.isArray(servers))
+            return yield* RoleLaunch.failure("Codex config has an unreadable MCP table");
+          const names: string[] = [];
+          for (const [name, server] of Object.entries(servers)) {
+            if (!name || server === null || typeof server !== "object" || Array.isArray(server))
+              return yield* RoleLaunch.failure("Codex config has an unreadable MCP entry");
+            if (name !== launch.server.name) names.push(name);
+          }
+          return { config, names };
+        });
+        // A workspace's project config can add its own servers. A role masks every
+        // other server; stock threads only override the environment of stdio ones.
+        const readMcpOverrideNames = (
+          cwd: string | null | undefined,
+          launch: RoleLaunch.CodexActivation | undefined,
+        ) =>
+          launch
+            ? ensureInitialized.pipe(
+                Effect.andThen(readRoleConfig(launch)),
+                Effect.map((result) => result.names),
+              )
+            : ensureInitialized.pipe(
+                Effect.andThen(
+                  client.request("config/read", {
+                    ...(cwd == null ? {} : { cwd }),
+                    includeLayers: false,
+                  }),
+                ),
+                Effect.map((response) => codexStdioMcpServerNames(response.config.mcp_servers)),
+                Effect.catch(() =>
+                  Effect.logDebug("Codex config read failed.").pipe(
+                    Effect.as<ReadonlyArray<string>>([]),
+                  ),
+                ),
+                withAppServerDeadline("config/read"),
+              );
         const now = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,
@@ -2735,11 +2788,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const threadClosings = new Map<string, Deferred.Deferred<void>>();
         // Codex keeps a loaded thread's config overrides across an in-place thread/resume, and
         // fails every turn once one names a stdio MCP server the config no longer defines.
-        const pinnedStdioMcpServers = new Map<string, ReadonlySet<string>>();
-        const pinStdioMcpServers = (nativeThreadId: string, names: ReadonlyArray<string>) => {
-          pinnedStdioMcpServers.set(
+        // orchestration-bridge seam
+        const pinnedMcpOverrides = new Map<string, ReadonlySet<string>>();
+        const pinMcpOverrides = (nativeThreadId: string, names: ReadonlyArray<string>) => {
+          pinnedMcpOverrides.set(
             nativeThreadId,
-            new Set([...(pinnedStdioMcpServers.get(nativeThreadId) ?? []), ...names]),
+            new Set([...(pinnedMcpOverrides.get(nativeThreadId) ?? []), ...names]),
           );
         };
         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
@@ -2957,15 +3011,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) {
           const nativeId = turn.providerThread.nativeThreadRef?.nativeId;
           const mapped = nativeId ? appThreadByNativeThread.get(nativeId) : undefined;
-          const launch = yield* check(
+          const launch = yield* launches.checkOwner(
             turn.threadId,
+            turn.providerThread.appThreadId,
             "runtimePolicy" in turn ? turn.runtimePolicy.cwd : undefined,
+            "native",
           );
-          if (
-            (launch || (mapped && launches.get(mapped))) &&
-            (turn.providerThread.appThreadId !== turn.threadId ||
-              (mapped && mapped !== turn.threadId))
-          )
+          if (mapped && mapped !== turn.threadId && (launch || launches.get(mapped)))
             return yield* RoleLaunch.failure("native thread mismatch");
           return launch;
         });
@@ -6377,7 +6429,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.gen(function* () {
             const closing = threadClosings.get(payload.threadId);
             threadClosings.delete(payload.threadId);
-            pinnedStdioMcpServers.delete(payload.threadId);
+            // orchestration-bridge seam
+            pinnedMcpOverrides.delete(payload.threadId);
             yield* endOrphanTurn(payload.threadId);
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
           }).pipe(
@@ -8733,7 +8786,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // one it is still unloading after thread/unsubscribe until it emits thread/closed.
         const resumeNativeThread = Effect.fn("CodexAdapterV2.resumeNativeThread")(function* (
           threadId: string,
-          stdioMcpServers: ReadonlyArray<string>,
+          // orchestration-bridge seam
+          mcpOverrideNames: ReadonlyArray<string>,
           params: Record<string, unknown>,
         ) {
           const resume = client.raw.request("thread/resume", { threadId, ...params });
@@ -8756,7 +8810,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 return Effect.fail(cause);
               },
             }),
-            Effect.tap(() => Effect.sync(() => pinStdioMcpServers(threadId, stdioMcpServers))),
+            // orchestration-bridge seam
+            Effect.tap(() => Effect.sync(() => pinMcpOverrides(threadId, mcpOverrideNames))),
           );
         });
 
@@ -8774,7 +8829,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (threadClosings.get(nativeThreadId) === closing) {
                 threadClosings.delete(nativeThreadId);
               }
-              pinnedStdioMcpServers.delete(nativeThreadId);
+              // orchestration-bridge seam
+              pinnedMcpOverrides.delete(nativeThreadId);
               yield* Deferred.succeed(closing, undefined);
             }
             return closing;
@@ -8787,6 +8843,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
             // The turn continues the goal for a run a restart cut off, when the goal is still active.
             continuesRestartGoal = false,
+            // orchestration-bridge seam
+            preflight?: Effect.Success<ReturnType<typeof readRoleConfig>>,
           ) {
             const threadId = yield* getNativeThreadId(turnInput.providerThread);
             // orchestration-bridge seam
@@ -8798,36 +8856,41 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
-            const config = yield* client
-              .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
-              .pipe(
-                Effect.map((response) => response.config),
-                Effect.catch(() =>
-                  Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
-                ),
-                withAppServerDeadline("config/read"),
-              );
+            // orchestration-bridge seam
+            const roleConfig = launch ? (preflight ?? (yield* readRoleConfig(launch))) : undefined;
+            const config =
+              roleConfig?.config ??
+              (yield* client
+                .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
+                .pipe(
+                  Effect.map((response) => response.config),
+                  Effect.catch(() =>
+                    Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
+                  ),
+                  withAppServerDeadline("config/read"),
+                ));
             const configuredReasoningSummary = config?.model_reasoning_summary ?? undefined;
-            const stdioMcpServers =
-              config === undefined ? undefined : codexStdioMcpServerNames(config.mcp_servers);
-            const pinned = pinnedStdioMcpServers.get(threadId);
+            // orchestration-bridge seam
+            const mcpOverrideNames =
+              roleConfig?.names ??
+              (config === undefined ? undefined : codexStdioMcpServerNames(config.mcp_servers));
+            const pinned = pinnedMcpOverrides.get(threadId);
             if (
-              stdioMcpServers !== undefined &&
-              pinned !== undefined &&
-              [...pinned].some((name) => !stdioMcpServers.includes(name))
+              mcpOverrideNames !== undefined &&
+              ((pinned && [...pinned].some((name) => !mcpOverrideNames.includes(name))) ||
+                (launch && mcpOverrideNames.some((name) => !pinned?.has(name))))
             ) {
-              // Only a fresh load drops the removed server's override. Like withLoadedThread,
-              // resume with the thread's saved model and cwd.
+              // A fresh load drops stale overrides and masks newly discovered foreign servers.
               yield* unsubscribeNativeThread(threadId);
-              pinnedStdioMcpServers.delete(threadId);
-              yield* resumeNativeThread(threadId, stdioMcpServers, {
+              pinnedMcpOverrides.delete(threadId);
+              yield* resumeNativeThread(threadId, mcpOverrideNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   // orchestration-bridge seam
                   launch: yield* withSkillsDisabled(launch),
                   threadId: turnInput.threadId,
                   mcpSession,
-                  stdioMcpServers,
+                  mcpOverrideNames,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
@@ -9212,10 +9275,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
         );
 
+        // orchestration-bridge seam
         const mcpAppsError = (detail: string) => (cause: unknown) =>
           new ProviderAdapter.ProviderAdapterProtocolError({
             driver: CODEX_PROVIDER,
             detail,
+            cause,
             payload: cause,
           });
         // Codex unloads idle threads; MCP requests against one fail until it is resumed.
@@ -9234,20 +9299,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 Effect.catchIf(isCodexThreadNotFoundError, () =>
                   Effect.all([
                     readMcpSession(providerThread.appThreadId),
-                    readStdioMcpServers(undefined),
+                    readMcpOverrideNames(undefined, launch),
                     // orchestration-bridge seam
                     withSkillsDisabled(launch),
                   ]).pipe(
                     // orchestration-bridge seam
-                    Effect.flatMap(([mcpSession, stdioMcpServers, admitted]) =>
-                      resumeNativeThread(threadId, stdioMcpServers, {
+                    Effect.flatMap(([mcpSession, mcpOverrideNames, admitted]) =>
+                      resumeNativeThread(threadId, mcpOverrideNames, {
                         excludeTurns: true,
                         ...codexThreadRuntimeParams({
                           // orchestration-bridge seam
                           launch: admitted,
                           threadId: providerThread.appThreadId,
                           mcpSession,
-                          stdioMcpServers,
+                          mcpOverrideNames,
                         }),
                       }),
                     ),
@@ -9426,7 +9491,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const launch = yield* check(threadInput.threadId, threadInput.runtimePolicy.cwd);
               yield* ensureInitialized;
               const mcpSession = yield* mcpSessions.read(threadInput.threadId);
-              const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy.cwd);
+              const mcpOverrideNames = yield* readMcpOverrideNames(
+                threadInput.runtimePolicy.cwd,
+                launch,
+              );
               const models =
                 adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
               return yield* client
@@ -9436,7 +9504,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     launch: yield* withSkillsDisabled(launch),
                     threadId: threadInput.threadId,
                     mcpSession,
-                    stdioMcpServers,
+                    mcpOverrideNames,
                     modelSelection: threadInput.modelSelection,
                     runtimePolicy: threadInput.runtimePolicy,
                     reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
@@ -9447,7 +9515,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 })
                 .pipe(
                   Effect.tap((response) =>
-                    Effect.sync(() => pinStdioMcpServers(response.thread.id, stdioMcpServers)),
+                    // orchestration-bridge seam
+                    Effect.sync(() => pinMcpOverrides(response.thread.id, mcpOverrideNames)),
                   ),
                 );
             },
@@ -9484,19 +9553,25 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               // orchestration-bridge seam
-              const launch = yield* check(appThreadId, threadInput.runtimePolicy?.cwd);
-              if (launch && threadInput.providerThread.appThreadId !== appThreadId)
-                return yield* RoleLaunch.failure("resume thread mismatch");
+              const launch = yield* launches.checkOwner(
+                appThreadId,
+                threadInput.providerThread.appThreadId,
+                threadInput.runtimePolicy?.cwd,
+                "resume",
+              );
+              const mcpOverrideNames = yield* readMcpOverrideNames(
+                threadInput.runtimePolicy?.cwd,
+                launch,
+              );
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
-              const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
-              const resume = resumeNativeThread(nativeThreadId, stdioMcpServers, {
+              const resume = resumeNativeThread(nativeThreadId, mcpOverrideNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   // orchestration-bridge seam
                   launch: yield* withSkillsDisabled(launch),
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
-                  stdioMcpServers,
+                  mcpOverrideNames,
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : {
@@ -9666,18 +9741,33 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
             }),
           resumeTurn: (input) => runtime.startTurn(ProviderAdapter.resumeTurnInput(input)),
-          startTurn: (turnInput) => {
+          // orchestration-bridge seam
+          startTurn: Effect.fn("CodexAdapterV2.startTurn")(function* (
+            turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          ) {
             const continuation =
               turnInput.restartContinuationOfRunId !== undefined || turnInput.resume === true;
             const goalCommand = !continuation ? parseGoalCommand(turnInput.message) : null;
 
             const nativeThreadId = turnInput.providerThread.nativeThreadRef?.nativeId;
-            return Effect.gen(function* () {
-              yield* rejectIfRetired;
-              // orchestration-bridge seam
-              const launch = yield* checkTurn(turnInput);
-              if (goalCommand !== null && !launch)
-                return yield* runGoalCommand(turnInput, goalCommand);
+            // orchestration-bridge seam
+            const startError = (cause: unknown) =>
+              new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver: CODEX_PROVIDER,
+                threadId: turnInput.threadId,
+                providerThreadId: turnInput.providerThread.id,
+                runId: turnInput.runId,
+                ...RoleLaunch.beforePrompt(cause),
+                cause,
+              });
+            const launch = yield* rejectIfRetired.pipe(
+              Effect.andThen(checkTurn(turnInput)),
+              Effect.mapError(startError),
+            );
+            if (goalCommand !== null && !launch)
+              return yield* runGoalCommand(turnInput, goalCommand);
+            return yield* Effect.gen(function* () {
+              const preflight = launch ? yield* readRoleConfig(launch) : undefined;
               const continuesRestartGoal =
                 nativeThreadId != null && (yield* continuesRestartLoad(turnInput, nativeThreadId));
               const projectedGoal = turnInput.providerThread.goal;
@@ -9713,6 +9803,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 turnInput,
                 !continuation ? yield* toCodexInput(turnInput) : [],
                 continuesRestartGoal,
+                // orchestration-bridge seam
+                preflight,
               );
             }).pipe(
               // Kept until the turn starts: Codex can report the turn it started on load until then.
@@ -9721,20 +9813,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   if (nativeThreadId != null) restartLoads.delete(nativeThreadId);
                 }),
               ),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: CODEX_PROVIDER,
-                    threadId: turnInput.threadId,
-                    providerThreadId: turnInput.providerThread.id,
-                    runId: turnInput.runId,
-                    // orchestration-bridge seam
-                    ...RoleLaunch.beforePrompt(cause),
-                    cause,
-                  }),
-              ),
+              // orchestration-bridge seam
+              Effect.mapError(startError),
             );
-          },
+          }),
           steerTurn: Effect.fn("CodexAdapterV2.steerTurn")(
             function* (turnInput) {
               // orchestration-bridge seam
@@ -9860,7 +9942,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // unarchives it on the next turn.
               if (unloadInput.archive === true) {
                 yield* client.request("thread/archive", { threadId: nativeThreadId });
-                pinnedStdioMcpServers.delete(nativeThreadId);
+                // orchestration-bridge seam
+                pinnedMcpOverrides.delete(nativeThreadId);
               } else {
                 const closing = yield* unsubscribeNativeThread(nativeThreadId);
                 if (unloadInput.awaitClosed === true) yield* Deferred.await(closing);
@@ -10502,6 +10585,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   : new ProviderAdapter.ProviderAdapterProtocolError({
                       driver: CODEX_PROVIDER,
                       detail: "Failed to start a Codex MCP sign-in.",
+                      // orchestration-bridge seam
+                      cause,
                       payload: cause,
                     }),
               ),
@@ -10738,15 +10823,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // thread/revert requires the thread loaded in this app-server; resume after restart or idle release.
               // Like withLoadedThread, resume with the thread's saved model and cwd, not the session's.
               if (!loaded) {
-                const stdioMcpServers = yield* readStdioMcpServers(undefined);
-                yield* resumeNativeThread(threadId, stdioMcpServers, {
+                // orchestration-bridge seam
+                const mcpOverrideNames = yield* readMcpOverrideNames(undefined, launch);
+                yield* resumeNativeThread(threadId, mcpOverrideNames, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
                     // orchestration-bridge seam
                     launch: yield* withSkillsDisabled(launch),
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
-                    stdioMcpServers,
+                    mcpOverrideNames,
                   }),
                 });
               }
@@ -10797,7 +10883,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
-              const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
+              const mcpOverrideNames = yield* readMcpOverrideNames(
+                threadInput.runtimePolicy?.cwd,
+                launch,
+              );
               const fork = client.request("thread/fork", {
                 threadId,
                 excludeTurns: true,
@@ -10807,7 +10896,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   launch: yield* withSkillsDisabled(launch),
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
-                  stdioMcpServers,
+                  mcpOverrideNames,
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : {
@@ -10846,7 +10935,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
               // orchestration-bridge seam
               appThreadByNativeThread.set(response.thread.id, threadInput.targetThreadId);
-              pinStdioMcpServers(response.thread.id, stdioMcpServers);
+              pinMcpOverrides(response.thread.id, mcpOverrideNames);
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {
                 const { historyMode } = yield* ensureInitialized.pipe(

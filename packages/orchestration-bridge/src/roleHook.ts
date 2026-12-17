@@ -46,10 +46,10 @@ function glob(pattern: string, relative: string, same: Rules["same"]) {
   return prefixes[names.length]!;
 }
 
-async function resolveTarget(target: string, rules: Rules) {
+async function resolveTarget(target: string, rules: Rules, search: boolean) {
   try {
     const resolved = await NodeFSP.realpath(target);
-    return { resolvedPath: rules.check(lexical(resolved)), exists: true };
+    return { resolvedPath: rules.check(lexical(resolved), search), exists: true };
   } catch (error) {
     if (!Predicate.hasProperty(error, "code") || error.code !== "ENOENT") throw error;
     const entry = await NodeFSP.lstat(target).catch((cause: NodeJS.ErrnoException) => {
@@ -58,7 +58,7 @@ async function resolveTarget(target: string, rules: Rules) {
     if (entry) throw error;
     const parent = await rules.directory(NodePath.win32.dirname(target));
     return {
-      resolvedPath: rules.check(lexical(NodePath.win32.basename(target), parent)),
+      resolvedPath: rules.check(lexical(NodePath.win32.basename(target), parent), search),
       exists: false,
     };
   }
@@ -126,8 +126,8 @@ export async function preToolUse(
       (typeof input.glob !== "string" || !validGlob(input.glob))
     )
       return deny("Invalid search glob.");
-    const target = rules.check(lexical(rawPath, launch.cwd));
-    const { resolvedPath, exists } = await resolveTarget(target, rules);
+    const target = rules.check(lexical(rawPath, launch.cwd), search);
+    const { resolvedPath, exists } = await resolveTarget(target, rules, search);
     const relative = roots?.flatMap((root) => {
       const tail = rules.relative(resolvedPath, root);
       return tail === undefined ? [] : [tail];

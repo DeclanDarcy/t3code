@@ -2027,24 +2027,35 @@ export const layerQueryRunner: Layer.Layer<
             restore(
               Effect.gen(function* () {
                 if (mcpServers !== undefined) {
-                  const timedOut = (phase: ClaudeMcpRegistrationTimeoutError["phase"]) => () =>
-                    Effect.logWarning("orchestration-v2.claude-mcp-registration-timeout", {
-                      threadId: input.threadId,
-                      providerSessionId: input.providerSessionId,
-                      phase,
-                    }).pipe(
+                  // orchestration-bridge seam
+                  const timedOut = (phase: ClaudeMcpRegistrationTimeoutError["phase"]) => () => {
+                    const roleBoot = sdkOptions.strictMcpConfig && phase === "initialize";
+                    return Effect.logWarning(
+                      roleBoot
+                        ? "orchestration-v2.claude-boot-timeout"
+                        : "orchestration-v2.claude-mcp-registration-timeout",
+                      {
+                        threadId: input.threadId,
+                        providerSessionId: input.providerSessionId,
+                        phase,
+                      },
+                    ).pipe(
                       Effect.andThen(
                         Effect.fail(
-                          // orchestration-bridge seam
                           queryRunnerError(
                             sdkOptions.strictMcpConfig
-                              ? RoleLaunch.failure("Claude MCP registration timed out")
+                              ? RoleLaunch.failure(
+                                  roleBoot
+                                    ? "Claude boot timed out"
+                                    : "Claude MCP registration timed out",
+                                )
                               : new ClaudeMcpRegistrationTimeoutError({ phase }),
                             phase,
                           ),
                         ),
                       ),
                     );
+                  };
                   // The SDK leaves query() boot unbounded, and it takes about a minute on a host
                   // with CPUs 12x oversubscribed, so it gets its own, longer deadline.
                   yield* Effect.promise(() =>
@@ -15633,9 +15644,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const startTurn = Effect.fn("ClaudeAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
             // orchestration-bridge seam
-            const launch = yield* check(turnInput.threadId, turnInput.runtimePolicy.cwd);
-            if (launch && turnInput.providerThread.appThreadId !== turnInput.threadId)
-              return yield* RoleLaunch.failure("native thread mismatch");
+            const launch = yield* launches.checkOwner(
+              turnInput.threadId,
+              turnInput.providerThread.appThreadId,
+              turnInput.runtimePolicy.cwd,
+              "native",
+            );
             modelCatalog = yield* loadModelCatalog;
             const startedAt = yield* DateTime.now;
             const nativeThreadId = yield* getNativeThreadId(turnInput.providerThread);
@@ -15751,7 +15765,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   turnInput.message.text,
                   compileClaudeModelSelection(turnInput.modelSelection, modelCatalog).promptEffort,
                 );
-            const appContext = turnInput.appContext ?? [];
+            // orchestration-bridge seam
+            const appContext = launch ? [] : (turnInput.appContext ?? []);
             const delivered = deliveredAppContext.get(nativeThreadId);
             let appContextSent = false;
             const userMessage =
@@ -16355,7 +16370,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const steerTurn = Effect.fn("ClaudeAdapterV2.steerTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2SteerInput) {
             // orchestration-bridge seam
-            yield* check(turnInput.threadId);
+            const launch = yield* launches.checkOwner(
+              turnInput.threadId,
+              turnInput.providerThread.appThreadId,
+              undefined,
+              "native",
+            );
             modelCatalog = yield* loadModelCatalog;
             // Measured from the request, not from when the moves are forked:
             // building the message and the moves can take clock time a timer
@@ -16379,10 +16399,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
             // orchestration-bridge seam
-            if (
-              !launches.get(turnInput.threadId) &&
-              hasClaudeSkillMention(turnInput.message.text)
-            ) {
+            if (!launch && hasClaudeSkillMention(turnInput.message.text)) {
               const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
               if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
                 return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
@@ -16431,7 +16448,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : undefined;
             const steerMessage = yield* makeClaudeUserMessageWithAttachments({
               // orchestration-bridge seam
-              text: launches.get(turnInput.threadId)
+              text: launch
                 ? turnInput.message.text
                 : applyClaudePromptEffortPrefix(
                     turnInput.message.text,
@@ -16452,7 +16469,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               Effect.provideService(Path.Path, path),
             );
             // Notes this turn's prompt or an earlier steer already carried are not sent again.
-            const appContext = turnInput.appContext ?? [];
+            // orchestration-bridge seam
+            const appContext = launch ? [] : (turnInput.appContext ?? []);
             const seenAppContext =
               currentTurn.appContextOffered ?? deliveredAppContext.get(existing.nativeThreadId);
             const userMessage = withClaudeAppContext(
@@ -16741,9 +16759,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               >[0],
             ) {
               const id = threadInput.threadId ?? threadInput.providerThread.appThreadId;
-              const launch = yield* check(id, threadInput.runtimePolicy?.cwd);
-              if (launch && id !== threadInput.providerThread.appThreadId)
-                return yield* RoleLaunch.failure("resume thread mismatch");
+              yield* launches.checkOwner(
+                id,
+                threadInput.providerThread.appThreadId,
+                threadInput.runtimePolicy?.cwd,
+                "resume",
+              );
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
               if (nativeThreadId !== undefined && nativeThreadId !== null) {
                 const recordedTitle = threadInput.providerThread.nativeMetadata?.title;

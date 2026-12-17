@@ -277,12 +277,16 @@ export const make = Effect.fn("OrchestrationBridge.launches")(function* (
   const names = () => (loadedNames ??= loadNames());
   const lookup = Effect.fn("OrchestrationBridge.roleThread")(function* (id: ThreadId | null) {
     if (!store && Option.isNone(policy)) return undefined;
-    if (!id || !store) return yield* failure("thread projection unavailable");
-    const row = yield* store
-      .findThread(id)
-      .pipe(Effect.catchCause(() => Effect.fail(failure("thread lookup failed"))));
-    if (!row || row.deletedAt !== null) return yield* failure("thread not found");
-    return row;
+    if (id !== null) {
+      if (!store) return yield* failure("thread projection unavailable");
+      const row = yield* store
+        .findThread(id)
+        .pipe(Effect.catchCause(() => Effect.fail(failure("thread lookup failed"))));
+      if (row && row.deletedAt === null) return row;
+    }
+    if (state._tag === "missing") return yield* failure("policy_missing");
+    if (state._tag === "invalid") return yield* failure("policy_invalid");
+    return undefined;
   });
   return Effect.fn("OrchestrationBridge.admit")(function* (
     threadId: ThreadId | null,
@@ -364,7 +368,18 @@ export function session<P extends Activation["provider"]>(
     bindings.set(id, current);
     return current;
   });
-  return { check, get: (id: ThreadId) => bindings.get(id) };
+  const checkOwner = Effect.fn("OrchestrationBridge.checkOwner")(function* (
+    id: ThreadId | null,
+    owner: ThreadId | null,
+    cwd: string | null | undefined,
+    operation: "resume" | "native",
+  ) {
+    const launch = yield* check(id, cwd);
+    if (id !== owner && (launch || (yield* check(owner))))
+      return yield* failure(operation + " thread mismatch");
+    return launch;
+  });
+  return { check, checkOwner, get: (id: ThreadId) => bindings.get(id) };
 }
 
 // The manager can reuse an open runtime or an already loaded thread without

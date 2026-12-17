@@ -1,4 +1,7 @@
 import * as Neon from "@t3tools/orchestration-bridge/neon";
+import { RoleLaunch } from "@t3tools/orchestration-bridge/servers";
+import * as Policy from "@t3tools/orchestration-bridge/policy";
+import { MAX_THREAD_GOAL_OBJECTIVE_CHARS } from "effect-codex-app-server/schema";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- The fixture needs a real Windows directory junction.
 import * as NodeFSP from "node:fs/promises";
@@ -934,151 +937,430 @@ function withReplayRequestId(
 }
 
 describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
-  it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+  const scenario = Effect.fn("test.codexRoleSession")(function* () {
+    const fixture = yield* CodexAdapterV2Testkit.roleFixture(CODEX_TEST_MODEL_SELECTION);
+    const { fs, path, home, instance, temp } = fixture;
+    const one = yield* fixture.launch("one");
+    const two = yield* fixture.launch("two");
+    const stock = yield* fixture.launch("stock");
+    fixture.tags.set(stock.threadId, []);
+    const nativeIds = new Map([
+      [one.cwd, "native-one"],
+      [two.cwd, "native-two"],
+      [stock.cwd, "native-stock"],
+    ]);
+    const reply = "Nobody answers here. Use ask.";
+    const report = "Nobody answers here. Put your question in your report or decision.";
+    const codex = {
+      developerInstructions: "prefix\r\n",
+      baseInstructions: " owner \n",
+      sandboxMode: "workspace-write",
+      writableRoots: [one.cwd],
+      networkAccess: false,
+      shellTool: true,
+      requestUserInputReply: reply,
+    };
+    const valid = { ...one.common, provider: "codex", codex };
+    const other = {
+      ...two.common,
+      provider: "codex",
+      codex: {
+        ...codex,
+        developerInstructions: "second",
+        sandboxMode: "read-only",
+        writableRoots: [],
+        requestUserInputReply: report,
+      },
+    };
+    const calls: { method: string; params: Record<string, unknown> }[] = [];
+    const configs = new Map<string, unknown>();
+    const responses = yield* Queue.unbounded<unknown>();
+    const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+    const emit = (frame: unknown) =>
+      Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
+    const client = yield* CodexClient.make(
+      Stdio.make({
+        args: Effect.succeed([]),
+        stdin: Stream.fromQueue(input),
+        stdout: () =>
+          Sink.forEach((chunk: string | Uint8Array) =>
+            Effect.gen(function* () {
+              const frame = JSON.parse(
+                typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+              ) as {
+                id?: number;
+                method: string;
+                params: Record<string, unknown>;
+                result?: unknown;
+                error?: unknown;
+              };
+              if (!frame.method) {
+                yield* Queue.offer(responses, frame.error ?? frame.result);
+                return;
+              }
+              calls.push(frame);
+              if (frame.id === undefined) return;
+              const id = nativeIds.get(String(frame.params.cwd)) ?? "native-one";
+              const method = frame.method === "thread/fork" ? "thread/start" : frame.method;
+              const config = configs.get(String(frame.params.cwd)) ?? {};
+              if (method === "config/read" && config instanceof Error) {
+                yield* emit({ id: frame.id, error: { code: -32603, message: config.message } });
+                return;
+              }
+              if (method === "thread/unsubscribe") {
+                yield* emit({ id: frame.id, result: { status: "notSubscribed" } });
+                return;
+              }
+              const entry = codexReplayPreamble({
+                nativeThreadId: id,
+                nativeTurnId: "turn-" + id,
+                prompt: "packet",
+              }).find((e) => e.type === "emit_inbound" && e.label === method);
+              const result =
+                method === "skills/list"
+                  ? {
+                      data: [
+                        {
+                          cwd: (frame.params.cwds as string[])[0],
+                          errors: [],
+                          skills: [
+                            {
+                              name: "sentinel",
+                              scope: "user",
+                              path: path.join(temp, "SKILL.md"),
+                              enabled: true,
+                              description: "test",
+                            },
+                          ],
+                        },
+                      ],
+                    }
+                  : method === "config/read"
+                    ? { config, origins: {} }
+                    : method === "thread/resume"
+                      ? { thread: { id: frame.params.threadId, updatedAt: 1782622440 } }
+                      : entry?.type === "emit_inbound" &&
+                          Predicate.hasProperty(entry.frame, "result")
+                        ? entry.frame.result
+                        : {};
+              yield* emit({ id: frame.id, result });
+            }),
+          ),
+        stderr: () => Sink.drain,
+      }),
+      {},
+      Effect.never,
+    );
+    const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+      instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      settings: { ...DEFAULT_CODEX_SETTINGS, homePath: home },
+      environment: {},
+      clientFactory: { open: () => Effect.succeed(client) },
+      digest: yield* Digest.Digest,
+      fileSystem: fs,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      serverConfig: {
+        ...(yield* ProviderReplayHarness.makeReplayServerConfig("b5").pipe(Effect.orDie)),
+        baseDir: instance,
+      },
+    }).pipe(Effect.provide(fixture.layer));
+    const policy = (cwd: string) => ({
+      ...CODEX_TEST_RUNTIME_POLICY,
+      cwd,
+      runtimeMode: cwd === two.cwd ? ("approval-required" as const) : ("full-access" as const),
+      workspace: { folders: [], extraRoots: [two.cwd] },
+      approvalPolicy: "on-request",
+      sandboxPolicy: { type: "readOnly" },
+    });
+    const start = (thread: typeof one) => ({
+      threadId: thread.threadId,
+      modelSelection: thread.modelSelection,
+      runtimePolicy: policy(thread.cwd),
+    });
+    const open = adapter.openSession({
+      ...start(one),
+      providerSessionId: ProviderSessionId.make("b5"),
+    });
+    const refused = Effect.fn("test.refused")(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
+      const before = calls.length;
+      const failure = yield* Effect.flip(effect);
+      assert.match(Neon.reason(failure) ?? "", /^Orchestration launch check:/);
+      assert.equal(calls.length, before);
+    });
+    return {
+      fixture,
+      one,
+      two,
+      stock,
+      valid,
+      other,
+      open,
+      start,
+      calls,
+      configs,
+      refused,
+      reply,
+      report,
+      codex,
+      nativeIds,
+      input,
+      emit,
+      responses,
+      policy,
+    };
+  });
+  const roleLayer = Layer.mergeAll(
+    IdAllocator.layer,
+    McpProviderSessions.layer,
+    NodeServices.layer,
+    NodeCrypto.layer,
+  );
+  const roleTest = it.effect.runIf(HostProcess.Platform.defaultValue() === "win32");
+  roleTest(
+    "F3 ensureThread, resumeThread and forkThread mask every foreign MCP server in the cwd config",
+    () =>
+      Effect.gen(function* () {
+        const { one, two, stock, valid, other, open, start, calls, configs } = yield* scenario();
+        yield* one.write(valid);
+        yield* two.write(other);
+        configs.set(one.cwd, {
+          mcp_servers: {
+            home: { command: "helper.exe" },
+            project: { url: "http://project.invalid" },
+            "orchestration-implementer": { enabled: false, url: "http://other.invalid" },
+          },
+        });
+        configs.set(two.cwd, { mcp_servers: { second: { enabled: true } } });
+        const runtime = yield* open;
+        const source = yield* runtime.ensureThread(start(stock));
+        const role = yield* runtime.ensureThread(start(one));
+        yield* runtime.resumeThread({ ...start(one), providerThread: role });
+        yield* runtime.forkThread({
+          ...start(two),
+          sourceProviderThread: source,
+          targetThreadId: two.threadId,
+        });
+        const managed = calls.filter(
+          ({ method, params }) =>
+            ["thread/start", "thread/resume", "thread/fork"].includes(method) &&
+            params.cwd !== stock.cwd,
+        );
+        assert.lengthOf(managed, 3);
+        for (const { method, params } of managed) {
+          const config = params.config as Record<string, unknown>;
+          const others = method === "thread/fork" ? ["second"] : ["home", "project"];
+          assert.deepEqual(
+            Object.keys(config)
+              .filter((k) => k.startsWith("mcp_servers."))
+              .sort(),
+            [
+              ...others.map((name) => "mcp_servers." + name + ".enabled"),
+              "mcp_servers.orchestration-implementer",
+            ].sort(),
+          );
+          for (const name of others)
+            assert.equal(config["mcp_servers." + name + ".enabled"], false);
+          assert.include(config["mcp_servers.orchestration-implementer"], {
+            enabled: true,
+            url: "http://role.invalid",
+          });
+        }
+        const before = calls.length;
+        configs.set(one.cwd, {
+          mcp_servers: { home: {}, project: {}, "added.http": { url: "http://late.invalid" } },
+        });
+        yield* runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: one.threadId,
+            providerThread: role,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("changed-config"),
+            text: "packet",
+          }),
+          ...start(one),
+        });
+        const next = calls.slice(before);
+        assert.deepEqual(
+          next
+            .filter((c) => c.method === "thread/resume" || c.method === "turn/start")
+            .map((c) => c.method),
+          ["thread/resume", "turn/start"],
+        );
+        const reloaded = next.find((c) => c.method === "thread/resume")!.params.config as Record<
+          string,
+          unknown
+        >;
+        assert.deepEqual(reloaded.mcp_servers, {
+          home: { enabled: false },
+          project: { enabled: false },
+          "added.http": { enabled: false },
+          "orchestration-implementer": {
+            enabled: true,
+            url: "http://role.invalid",
+            http_headers: { "X-Orchestration-Thread": one.threadId },
+            omit_tools_from: ["code_mode", "deferred"],
+          },
+        });
+      }).pipe(Effect.scoped, Effect.provide(roleLayer)),
+  );
+
+  roleTest(
+    "F3 ensureThread and startTurn refuse failed or unreadable config/read before provider work",
+    () =>
+      Effect.gen(function* () {
+        const { one, valid, open, start, calls, configs } = yield* scenario();
+        yield* one.write(valid);
+        const runtime = yield* open;
+        const first = yield* runtime.ensureThread(start(one));
+        const turn = {
+          ...makeCodexTestTurnInput({
+            threadId: one.threadId,
+            providerThread: first,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("bad-config"),
+            text: "packet",
+          }),
+          ...start(one),
+        };
+        for (const config of [
+          new Error("unavailable"),
+          "unreadable",
+          { mcp_servers: [] },
+          { mcp_servers: { bad: null } },
+        ]) {
+          configs.set(one.cwd, config);
+          for (const operation of [
+            runtime.ensureThread(start(one)).pipe(Effect.asVoid),
+            runtime.startTurn(turn).pipe(Effect.asVoid),
+          ]) {
+            const before = calls.length;
+            const result = yield* Effect.result(operation);
+            assert.deepEqual(
+              calls.slice(before).map((c) => c.method),
+              ["config/read"],
+            );
+            assert.equal(result._tag, "Failure");
+            if (result._tag === "Failure")
+              assert.match(Neon.reason(result.failure) ?? "", /Codex config/);
+          }
+        }
+      }).pipe(Effect.scoped, Effect.provide(roleLayer)),
+  );
+
+  roleTest(
+    "F4 resumeThread rejects an unmanaged id over a role conversation without sending a request",
+    () =>
+      Effect.gen(function* () {
+        const { one, valid, stock, open, start, calls } = yield* scenario();
+        yield* one.write(valid);
+        const runtime = yield* open;
+        const providerThread = yield* runtime.ensureThread(start(one));
+        const before = calls.length;
+        const resumed = yield* Effect.result(
+          runtime.resumeThread({ ...start(stock), providerThread }),
+        );
+        assert.equal(resumed._tag, "Failure");
+        if (resumed._tag === "Failure")
+          assert.match(Neon.reason(resumed.failure) ?? "", /resume thread mismatch/);
+        assert.equal(calls.length, before);
+      }).pipe(Effect.scoped, Effect.provide(roleLayer)),
+  );
+
+  roleTest("F6 mcpApps and mcpSignIn expose refused admission through cause and payload", () =>
+    Effect.gen(function* () {
+      const { one, valid, open, start, calls, fixture } = yield* scenario();
+      yield* one.write(valid);
+      const runtime = yield* open;
+      const providerThread = yield* runtime.ensureThread(start(one));
+      yield* fixture.fs.remove(one.file);
+      const before = calls.length;
+      const input = { providerThread, server: "orchestration-implementer" };
+      assert.isDefined(runtime.mcpApps);
+      assert.isDefined(runtime.mcpSignIn);
+      const errors = [
+        yield* Effect.flip(runtime.mcpApps.listTools(input)),
+        yield* Effect.flip(runtime.mcpSignIn.start(input)),
+      ];
+      assert.equal(calls.length, before);
+      assert.deepEqual(
+        errors.map((e) => Neon.reason(e)),
+        Array(2).fill("Orchestration launch check: launch file missing or unreadable"),
+      );
+      for (const error of errors) {
+        assert.equal(Reflect.get(error, "payload"), error.cause);
+      }
+    }).pipe(Effect.scoped, Effect.provide(roleLayer)),
+  );
+
+  it.effect(
+    "F5 admission treats live, missing, deleted and null untagged projections as unmanaged",
+    () =>
+      Effect.gen(function* () {
+        const projection = {
+          findThread: (id: ThreadId) =>
+            Effect.succeed(
+              id === "missing"
+                ? null
+                : { tags: [], deletedAt: id === "deleted" ? "deleted" : null },
+            ),
+        };
+        const admit = yield* RoleLaunch.make(
+          Option.some(projection),
+          "C:\\instance",
+          () => Promise.reject(new Error("unmanaged path lookup")),
+          () => Effect.die("unmanaged session lookup"),
+        );
+        for (const provider of ["codex", "claude"] as const) {
+          const { check } = RoleLaunch.session(admit, provider);
+          const results = [];
+          for (const id of [
+            ThreadId.make("live"),
+            ThreadId.make("deleted"),
+            ThreadId.make("missing"),
+            null,
+          ]) {
+            results.push(
+              yield* check(id, "C:\\workspace").pipe(
+                Effect.match({ onFailure: (e) => e.message, onSuccess: (launch) => launch }),
+              ),
+            );
+          }
+          assert.deepEqual(results, [undefined, undefined, undefined, undefined]);
+        }
+      }).pipe(
+        Effect.provideService(Policy.OrchestrationBridgePolicy, {
+          policyState: { _tag: "unset" },
+          evaluateThread: () => Effect.die("unused"),
+          isToolAllowedForThread: () => Effect.die("unused"),
+        }),
+      ),
+  );
+
+  roleTest(
     "openSession, ensureThread, startTurn, resumeTurn, resumeThread and forkThread enforce E1/E6/E7 per thread",
     () =>
       Effect.gen(function* () {
-        const fixture = yield* CodexAdapterV2Testkit.roleFixture(CODEX_TEST_MODEL_SELECTION);
+        const {
+          fixture,
+          one,
+          two,
+          stock,
+          valid,
+          other,
+          open,
+          start,
+          calls,
+          refused,
+          reply,
+          report,
+          codex,
+          nativeIds,
+          input,
+          emit,
+          responses,
+          policy,
+        } = yield* scenario();
         const { fs, path, home, instance, temp } = fixture;
-        const one = yield* fixture.launch("one");
-        const two = yield* fixture.launch("two");
-        const stock = yield* fixture.launch("stock");
-        fixture.tags.set(stock.threadId, []);
-        const nativeIds = new Map([
-          [one.cwd, "native-one"],
-          [two.cwd, "native-two"],
-          [stock.cwd, "native-stock"],
-        ]);
-        const reply = "Nobody answers here. Use ask.";
-        const report = "Nobody answers here. Put your question in your report or decision.";
-        const codex = {
-          developerInstructions: "prefix\r\n",
-          baseInstructions: " owner \n",
-          sandboxMode: "workspace-write",
-          writableRoots: [one.cwd],
-          networkAccess: false,
-          shellTool: true,
-          requestUserInputReply: reply,
-        };
-        const valid = { ...one.common, provider: "codex", codex };
-        const other = {
-          ...two.common,
-          provider: "codex",
-          codex: {
-            ...codex,
-            developerInstructions: "second",
-            sandboxMode: "read-only",
-            writableRoots: [],
-            requestUserInputReply: report,
-          },
-        };
-        const calls: { method: string; params: Record<string, unknown> }[] = [];
-        const responses = yield* Queue.unbounded<unknown>();
-        const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-        const emit = (frame: unknown) =>
-          Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
-        const client = yield* CodexClient.make(
-          Stdio.make({
-            args: Effect.succeed([]),
-            stdin: Stream.fromQueue(input),
-            stdout: () =>
-              Sink.forEach((chunk: string | Uint8Array) =>
-                Effect.gen(function* () {
-                  const frame = JSON.parse(
-                    typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
-                  ) as {
-                    id?: number;
-                    method: string;
-                    params: Record<string, unknown>;
-                    result?: unknown;
-                    error?: unknown;
-                  };
-                  if (!frame.method) {
-                    yield* Queue.offer(responses, frame.error ?? frame.result);
-                    return;
-                  }
-                  calls.push(frame);
-                  if (frame.id === undefined) return;
-                  const id = nativeIds.get(String(frame.params.cwd)) ?? "native-one";
-                  const method = frame.method === "thread/fork" ? "thread/start" : frame.method;
-                  const entry = codexReplayPreamble({
-                    nativeThreadId: id,
-                    nativeTurnId: "turn-" + id,
-                    prompt: "packet",
-                  }).find((e) => e.type === "emit_inbound" && e.label === method);
-                  const result =
-                    method === "skills/list"
-                      ? {
-                          data: [
-                            {
-                              cwd: (frame.params.cwds as string[])[0],
-                              errors: [],
-                              skills: [
-                                {
-                                  name: "sentinel",
-                                  scope: "user",
-                                  path: path.join(temp, "SKILL.md"),
-                                  enabled: true,
-                                  description: "test",
-                                },
-                              ],
-                            },
-                          ],
-                        }
-                      : method === "config/read"
-                        ? { config: {}, origins: {} }
-                        : method === "thread/resume"
-                          ? { thread: { id: frame.params.threadId, updatedAt: 1782622440 } }
-                          : entry?.type === "emit_inbound" &&
-                              Predicate.hasProperty(entry.frame, "result")
-                            ? entry.frame.result
-                            : {};
-                  yield* emit({ id: frame.id, result });
-                }),
-              ),
-            stderr: () => Sink.drain,
-          }),
-          {},
-          Effect.never,
-        );
-        const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
-          settings: { ...DEFAULT_CODEX_SETTINGS, homePath: home },
-          environment: {},
-          clientFactory: { open: () => Effect.succeed(client) },
-          digest: yield* Digest.Digest,
-          fileSystem: fs,
-          idAllocator: yield* IdAllocator.IdAllocatorV2,
-          serverConfig: {
-            ...(yield* ProviderReplayHarness.makeReplayServerConfig("b5").pipe(Effect.orDie)),
-            baseDir: instance,
-          },
-        }).pipe(Effect.provide(fixture.layer));
-        const policy = (cwd: string) => ({
-          ...CODEX_TEST_RUNTIME_POLICY,
-          cwd,
-          runtimeMode: cwd === two.cwd ? ("approval-required" as const) : ("full-access" as const),
-          workspace: { folders: [], extraRoots: [two.cwd] },
-          approvalPolicy: "on-request",
-          sandboxPolicy: { type: "readOnly" },
-        });
-        const start = (thread: typeof one) => ({
-          threadId: thread.threadId,
-          modelSelection: thread.modelSelection,
-          runtimePolicy: policy(thread.cwd),
-        });
-        const open = adapter.openSession({
-          ...start(one),
-          providerSessionId: ProviderSessionId.make("b5"),
-        });
-        const refused = Effect.fn("test.refused")(function* <A, E, R>(
-          effect: Effect.Effect<A, E, R>,
-        ) {
-          const before = calls.length;
-          const failure = yield* Effect.flip(effect);
-          assert.match(Neon.reason(failure) ?? "", /^Orchestration launch check:/);
-          assert.equal(calls.length, before);
-        });
         yield* refused(open);
         for (const invalid of [
           { ...valid, version: 2 },
@@ -1127,8 +1409,6 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           fixture.tags.set(one.threadId, tags);
           yield* refused(open);
         }
-        fixture.tags.delete(one.threadId);
-        yield* refused(open);
         fixture.tags.set(one.threadId, original);
         for (const dir of ["private", "CLIENT", "Blocked-X"]) {
           const root = path.join(temp, dir);
@@ -1234,12 +1514,11 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
             "tools.update_plan.enabled": false,
             project_doc_max_bytes: 0,
           });
-          assert.deepEqual(config.mcp_servers, {
-            "orchestration-implementer": {
-              url: "http://role.invalid",
-              http_headers: { "X-Orchestration-Thread": threadId },
-              omit_tools_from: ["code_mode", "deferred"],
-            },
+          assert.deepEqual(config["mcp_servers.orchestration-implementer"], {
+            enabled: true,
+            url: "http://role.invalid",
+            http_headers: { "X-Orchestration-Thread": threadId },
+            omit_tools_from: ["code_mode", "deferred"],
           });
           assert.notInclude(JSON.stringify(params), "foreign.invalid");
           assert.notInclude(JSON.stringify(params), "t3.invalid");
@@ -12443,6 +12722,33 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       events.flatMap((event) =>
         event.type === "provider_thread.updated" ? [event.providerThread.goal?.status ?? null] : [],
       );
+
+    it.effect(
+      "B5 F5 unmanaged startTurn keeps a /goal failure outside the normal start pipeline",
+      () =>
+        Effect.gen(function* () {
+          const harness = yield* makeCodexReplayHarness(
+            makeCodexReplayTranscript({ scenario: "long-unmanaged-goal", entries: sessionStart }),
+          );
+          const input = yield* goalTurnInput(
+            harness,
+            "/goal " + "x".repeat(MAX_THREAD_GOAL_OBJECTIVE_CHARS + 1),
+          );
+          const error = yield* Effect.flip(harness.runtime.startTurn(input));
+          assert.equal(error._tag, "ProviderAdapterTurnStartError");
+          assert.equal(Reflect.get(Object(error.cause), "_tag"), "CodexGoalObjectiveTooLongError");
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+    );
 
     it.effect("keeps a /goal run open across the turns Codex continues on its own", () =>
       Effect.gen(function* () {

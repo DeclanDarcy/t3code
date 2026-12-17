@@ -23,17 +23,24 @@ export function windowsNames(kernel: Kernel) {
 }
 
 type Same = ReturnType<typeof windowsNames>;
-export function validGlob(pattern: string) {
+const device = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$/i;
+
+function validComponent(part: string) {
   return (
-    !/[\\:?[\]{}\x00]/.test(pattern) &&
-    pattern
-      .split("/")
-      .every(
-        (part) => part && part !== "." && part !== ".." && (part === "**" || !part.includes("**")),
-      )
+    part.length > 0 &&
+    !/[. ]$|[:?"<>|\x00-\x1f]|~[0-9]/.test(part) &&
+    !device.test(part.split(".", 1)[0]!.replace(/ +$/, ""))
   );
 }
-const device = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$/i;
+
+export function validGlob(pattern: string) {
+  return (
+    !/[\\[\]{}]/.test(pattern) &&
+    pattern
+      .split("/")
+      .every((part) => validComponent(part) && (part === "**" || !part.includes("**")))
+  );
+}
 
 export function lexical(raw: string, cwd?: string) {
   if (!raw.trim() || /^[\\/]/.test(raw) || /[\uD800-\uDFFF]/u.test(raw)) refuse("invalid path");
@@ -45,12 +52,7 @@ export function lexical(raw: string, cwd?: string) {
   if (!rest) return base;
   for (const part of rest.replace(/\\$/, "").split("\\")) {
     if (part === ".") continue;
-    if (
-      !part ||
-      /[. ]$|[:*?"<>|\x00-\x1f]|~[0-9]/.test(part) ||
-      device.test(part.split(".", 1)[0]!.replace(/ +$/, ""))
-    )
-      refuse("invalid path component");
+    if (part.includes("*") || !validComponent(part)) refuse("invalid path component");
     base += (base.endsWith("\\") ? "" : "\\") + part;
   }
   return base;
@@ -100,15 +102,18 @@ export function pathRules(same: Same, protectedList: Protection, additional: rea
     if (root.endsWith("\\")) return target.slice(root.length);
     return target[root.length] === "\\" ? target.slice(root.length + 1) : undefined;
   }
-  function check(target: string, writeRoot = false) {
+  function check(target: string, includeDescendants = false) {
     if (
       fixed.some(
         (p) =>
-          relative(target, p) !== undefined || (writeRoot && relative(p, target) !== undefined),
+          relative(target, p) !== undefined ||
+          (includeDescendants && relative(p, target) !== undefined),
       )
     )
       refuse("protected path");
     for (const rule of patterns) {
+      if (includeDescendants && rule.under !== null && relative(rule.under, target) !== undefined)
+        refuse("protected path pattern");
       const tail = rule.under === null ? target : relative(target, rule.under);
       if (
         tail &&
