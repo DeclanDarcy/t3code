@@ -1,6 +1,6 @@
 # Fork B5
 
-The original hand-in below describes `65e2ffb7d1`. [Fix round 1](#fix-round-1) records the subsequent fixes, current seam count and reruns.
+The original hand-in below describes `65e2ffb7d1`. [Fix round 1](#fix-round-1) records F1–F6; [Fix round 2](#fix-round-2) records the current F7–F9 changes and verification.
 
 Base verified: `o-fork-b5` at `06782639edf63f61b5bb1552d7a78918545689e8`.
 
@@ -817,11 +817,11 @@ Paths below use the same prefixes as the original hand-in. The earlier code refe
 ### Changes and entry points
 
 - **F1 / RV1 — recursive search.** `src/roleHook.ts:49,129` uses the descendant-aware check on both the lexical search base (before I/O) and the final target, including the existing-parent/new-leaf path. `src/rolePaths.ts:105` protects fixed entries, the instance, the lane state root, the spool and the base of every scoped pattern. A denial names the allowed roots. The installed Claude hook test (`Adapters/ClaudeAdapterV2.test.ts:1499`) checks both tools for restricted and unrestricted readers, including junctions in both directions, and retains normal and omitted-base controls.
-- **Accepted residual.** A recursive search inside an otherwise allowed root cannot exclude every descendant matching an unscoped component such as `orchestration-client` (`under: null`). Direct matching bases remain forbidden. Per the OPO Derived ruling in DEC-B5 (2026-12-17), as for C7's link residual, A4d supplies worktree/checkout, scratch and launch roots. The OPO checked that Orchestration, Fieldguide and the fork tracked no such path; scratch and launch folders are server-created. The actual instance home and its ancestors are excluded as search bases. The OPO re-checks on adding a project. This is hook-time protection, not a claim about an arbitrary tree's descendants.
+- **Accepted residual (DEC-B5 RY2–RY3, 2026-12-17).** Recursive Claude Grep or Glob can reach a **scoped or unscoped** protected pattern component below an allowed search base. With `readRoots: null`, writers can search from any unprotected base, not just A4d's worktree, scratch and launch roots. This can reach any `orchestration-client` directory or a `t3-home-*` directory nested below `D:\orch-dev\<x>` outside fixed and extra protected entries. The OPO reports an `orchestration-client` directory in the probe home `D:\fork-build\b5-probe\home`. The hook blocks direct matches and refuses bases at or above fixed entries, the instance, state root, spool and scoped `under` paths, but does not inspect all descendants. DEC-B5 RY2–RY3 accepts this residual: the owner left reads unconfined except for the hook's path checks (`design/content/tools/auditor.md:411`, open point 7 “Read confinement”, 2026-12-15), and Codex roles already run full access (2026-12-17).
 - **F2 / RV2 — glob grammar.** `src/rolePaths.ts:28,36,45` shares component checks between ordinary paths and globs. Short-name spellings, trailing dots/spaces and device names are rejected without removing valid wildcards. The installed hook test at `ClaudeAdapterV2.test.ts:1538` exercises both `Glob.pattern` and `Grep.glob`, preserving regex semantics for `Grep.pattern`.
-- **F3 / RV3 — effective Codex MCP config.** `Adapters/CodexAdapterV2.ts:1843,2661,8859,8873,9770` reads the admitted cwd's effective config before launching or resuming the native thread and on turns. Non-role entries, HTTP and stdio alike, get `mcp_servers.<name>.enabled = false`. The entitled entry is explicitly enabled with the resolved URL, thread header and omit list. Codex splits dotted keys on every dot, so a literal dotted name uses one structured table with the same per-entry flags; no overlapping parent and child overrides. A newly discovered name causes a fresh load before the turn. On-demand and rollback reloads use the role cwd, not the shared process's first cwd. No change to untagged config fallback. `CodexAdapterV2.test.ts:1120,1208` checks start, resume, fork, a changed config at turn start and refusal on failed or malformed reads. The failure witness records the local `config/read` discovery RPC itself, **no** subsequent skills, thread, turn or model request. No live-provider evidence is claimed.
+- **F3 / RV3 — effective Codex MCP config.** `Adapters/CodexAdapterV2.ts:1843,2661,8859,8873,9770` reads the admitted cwd's effective config before launching or resuming the native thread and on turns. Non-role entries, HTTP and stdio alike, get `mcp_servers.<name>.enabled = false`. The entitled entry is explicitly enabled with the resolved URL, thread header and omit list. Codex splits dotted keys on every dot, so a literal dotted name uses one structured table with the same per-entry flags; no overlapping parent and child overrides. A newly discovered name causes a fresh load before the turn. On-demand and rollback reloads use the role cwd, not the shared process's first cwd. No change to untagged config fallback. `CodexAdapterV2.test.ts:1120,1208` checks start, resume, fork, a changed config at turn start and refusal on failed or malformed reads. The failure check requires **no request after the discovery `config/read`**. No live-provider evidence is claimed.
 - **F4 / RV4 — owner check.** `src/roleLaunch.ts:371` compares requested and owning IDs at admission. Both resumes, and start/steer for both providers, reject a crossing if either is managed. This happens before Codex rebinds the native ID. `CodexAdapterV2.test.ts:1251` and `ClaudeAdapterV2.test.ts:1583` exercise an unmanaged requested ID over a managed provider thread. The Claude case checks both additional turn paths and the offered-packet count.
-- **F5 / RV9 — stock behavior.** `src/roleLaunch.ts:278` treats a missing, soft-deleted or null-id row as unmanaged unless the configured policy is missing or invalid. A failed lookup is not an absent row. `CodexAdapterV2.ts:9744` routes untagged `/goal` outside the regular start/error/cleanup path. `CodexAdapterV2.test.ts:1296,12727` covers all R4 states for both drivers and the single error wrapper on a rejected goal.
+- **F5 / RV9 — stock behavior.** `src/roleLaunch.ts:278` treats a missing, untagged soft-deleted or null-id row as unmanaged unless the configured policy is missing or invalid. F7 below supersedes round one for a tagged soft-deleted row. A failed lookup is not an absent row. `CodexAdapterV2.ts:9744` routes untagged `/goal` outside the regular start/error/cleanup path. `CodexAdapterV2.test.ts:1296,12727` covers all R4 states for both drivers and the single error wrapper on a rejected goal.
 - **F6 / RV5, RV6, RV10.** `ClaudeAdapterV2.ts:15769,16473` drops MCP app notes from managed start and steer only. At :2030–2058 strict boot timeouts log the boot phase and refuse with `Claude boot timed out`, separate from MCP registration timeout. `CodexAdapterV2.ts:9279,10587` keeps the refusal in both `cause` and `payload` for MCP apps and sign-in. Tests: `ClaudeAdapterV2.test.ts:1604,3465` (recorded query offers and SDK initialization via the native fake CLI); `CodexAdapterV2.test.ts:1269` (file removed, no further RPCs). New Codex refusal details: `Codex config unavailable`, `Codex config has an unreadable MCP table`, `Codex config has an unreadable MCP entry`. These and the boot refusal use the existing `Orchestration launch check: ` prefix.
 - **RV8.** Corrected B5.13/B5.14 to base :4479/:4483. B5.111–130 cover new sites; the other 110 entries keep their IDs. All 130 mapped to unique marked locations across nine files and to base hunks. B2 and B3b-NF untouched.
 
@@ -878,3 +878,48 @@ The service file counts and file times were 68/0 session manager (6.55 s), 53/7 
 The final non-green suites are Claude and turn start. Each remaining failed case also failed alone at base, subject to the cleanup-first distinction above. Lint and all three typechecks exited 0. No new deployment, remote action or P9 release.
 
 FORK-B5-FIX1-DONE bde90e0b802eb4bc93dba576bf6af090b75f670b
+
+## Fix round 2
+
+Implementation `06fc7fecacdd7ea4a0578f23c0ae0b7c64d11a82` on `o-fork-b5`, following `5899f9311b` (round-one hand-in only over `bde90e0b80`). F7–F9 follow the OPO's DEC-B5 re-check rulings of 2026-12-17. No change to E7, live qualification or P9.
+
+### Changes and entry points
+
+- **F7 / RY1 — soft deletion.** Bridge `src/roleLaunch.ts:285,304` keeps rows tagged `orchestration` for policy evaluation. A policy denial still gives its specific reason. Policy evaluates tags, not deletion, so even an otherwise entitled row must then fail with `Orchestration launch check: managed thread deleted`. In `Adapters/CodexAdapterV2.test.ts:1329`, both Claude and Codex admission refuse `taggedDeleted` with `policy_unset`; the live, missing, deleted and null-id untagged controls stay unmanaged. At :1388, Codex `openSession` refuses even with valid policy, file and MCP, with no RPC. The projection fixture in `CodexAdapterV2.testkit.ts:53,170` supplies a deletion timestamp, not a production hook.
+- **F8 / RY4–RY5 — role server collision.** B5.113, `Adapters/CodexAdapterV2.ts:2674`: any own entry with the role server's name in the effective config fails with `Orchestration launch check: Codex config defines the role server`. The F3 control at `CodexAdapterV2.test.ts:1120` still disables foreign servers. At :1206, `resumeThread` refuses both C2's command/header entry and F3's formerly accepted disabled URL. The live criterion is **no request after the discovery `config/read`**. Initialization can precede discovery. This was checked with the native test client, not a live provider.
+- **F9 / RY6 — retired Codex server.** B5.39, `Adapters/CodexAdapterV2.ts:9765–9769`: `checkTurn` precedes goal dispatch. The regular retirement check follows dispatch; unmanaged goals use their own check at :9193. `CodexAdapterV2.test.ts:1052,1406` drives process exit, drains the event stream, then calls `startTurn`. A stock `/goal` keeps one `ProviderAdapterTurnStartError` with direct `CodexAppServerRetiredError` cause. A mismatched managed owner gives `Orchestration launch check: native thread mismatch` instead of being masked by retirement. Neither makes a request.
+- **RY2–RY3:** the [accepted search residual](#fix-round-1) and `SEAMS.md:138` now cover scoped and unscoped descendants under any allowed base, citing `design/content/tools/auditor.md:411`. No hook change.
+- **RY7 — intended small E2 deviation.** Codex `mcpAppsError` and `mcpSignIn.start` (`CodexAdapterV2.ts:9281,10588`) preserve `cause` alongside `payload` for unmanaged threads too. The curated cause walk can now surface a more specific curated inner message instead of the wrapper category. No further change.
+
+### Verification
+
+Windows, Node 26.14.0, existing offline installs and isolated test profile. `vp test run --no-cache --maxWorkers=1 --reporter=json`; times are wall seconds. No real provider, live T3 instance, replay recording or fixture change.
+
+**Regressions.** The final F7–F9 selection (`-t 'F[789] '`) used real UTC deletion timestamps. On the pinned `bde90e0b80` source with just the two current Codex test files overlaid: 0 passed / 4 failed / 216 filtered (25.37 s, exit 1). All 20 TypeScript paths changed from base were checked against Git or the two test inputs, and the scratch archive was restored and verified. Both providers returned unmanaged, the valid deleted session opened, C2 proceeded past discovery, and retirement hid the owner mismatch. On the fix: 4/0/216 (3.83 s, exit 0).
+
+**RY6 distinction.** The red assertion was the order of checks, not an extra wrapper. Base `06782639ed` also maps the raw retirement error inside `runGoalCommand` (`CodexAdapterV2.ts:8972,9046`; now :9193,9267). An isolated base test overlay called `startTurn("/goal")` after retirement in both existing process-exit cases: 2/0/208 (4.48 s, exit 0), confirming exactly one wrapper. The test file was restored and checked against its Git blob. The same shape also passed on `bde90e0b80` before the mismatch assertion failed.
+
+| Check | Result | Seconds | Exit |
+| --- | --- | ---: | ---: |
+| Lint: bridge, provider-core, server | 0 errors, 10 warnings outside these edits | 2.81 | 0 |
+| Bridge typecheck | pass | 2.08 | 0 |
+| Provider-core typecheck | pass | 1.25 | 0 |
+| Server typecheck, including scripts | pass | 7.61 | 0 |
+| Bridge (6 files) | 18 passed | 21.18 | 0 |
+| CodexAdapterV2.test.ts | 220 passed | 27.76 | 0 |
+| ClaudeAdapterV2.test.ts | 346 passed, 2 failed | 13.55 | 1 |
+| CodexReplayFixtures.integration.test.ts | 28 passed | 73.42 | 0 |
+| Neon.test.ts including TF8 | 117 passed | 277.18 | 0 |
+
+**Failures rerun alone.** Each selected exactly one case, 0 passed / 1 failed (347 filtered on head, 339 at `06782639ed`), exit 1 each time. The base Claude test file matched its Git blob.
+
+| Claude case | Head (s) | Base (s) | Same failure on both |
+| --- | ---: | ---: | --- |
+| forks a session from its original directory after the workspace root changes | 2.83 | 2.55 | Received `/workspace`, expected `C:\workspace` |
+| starts the new version, and only for the model change | 2.47 | 2.20 | Windows `EPERM` creating a symlink |
+
+Before replacing the original test's deletion sentinel with UTC timestamps, the same four cases ran 0/4/216 (21.00 s, exit 1) then 4/0/216 (5.45 s, exit 0). Initial lint and server typecheck passed (6.53 and 8.62 s, exit 0); Codex 220/0 (21.05 s, exit 0) and Claude 346/2 (10.58 s, exit 1). The same two isolated failures then took 3.43/2.83 and 2.62/2.35 s (head/base, exit 1 each). The table reports the last run for each check. Bridge and provider-core inputs were unchanged by the test-only refinement.
+
+All 130 seam IDs checked against unique markers in nine files and the base diff; no new seam. At the implementation commit, `git diff --stat 06782639ed...HEAD`: 22 files, +4342/−386. Round 2 against `5899f9311b`: 5 files, +155/−54. `git status --porcelain --untracked-files=all` was empty. The following evidence commit changes only this hand-in.
+
+FORK-B5-FIX2-DONE 06fc7fecacdd7ea4a0578f23c0ae0b7c64d11a82
