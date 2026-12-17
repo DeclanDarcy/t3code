@@ -974,6 +974,7 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
     };
     const calls: { method: string; params: Record<string, unknown> }[] = [];
     const configs = new Map<string, unknown>();
+    const layers = new Map<string, unknown>();
     const responses = yield* Queue.unbounded<unknown>();
     const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
     const emit = (frame: unknown) =>
@@ -1011,6 +1012,10 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
                 yield* emit({ id: frame.id, result: { status: "notSubscribed" } });
                 return;
               }
+              if (method === "turn/steer") {
+                yield* emit({ id: frame.id, result: { turnId: frame.params.expectedTurnId } });
+                return;
+              }
               const entry = codexReplayPreamble({
                 nativeThreadId: id,
                 nativeTurnId: "turn-" + id,
@@ -1036,7 +1041,15 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
                       ],
                     }
                   : method === "config/read"
-                    ? { config, origins: {} }
+                    ? {
+                        config,
+                        origins: {},
+                        ...(frame.params.includeLayers === true && {
+                          layers: layers.has(String(frame.params.cwd))
+                            ? layers.get(String(frame.params.cwd))
+                            : [],
+                        }),
+                      }
                     : method === "thread/resume"
                       ? { thread: { id: frame.params.threadId, updatedAt: 1782622440 } }
                       : entry?.type === "emit_inbound" &&
@@ -1098,6 +1111,7 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
       start,
       calls,
       configs,
+      layers,
       refused,
       reply,
       report,
@@ -1116,6 +1130,193 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
     NodeCrypto.layer,
   );
   const roleTest = it.effect.runIf(HostProcess.Platform.defaultValue() === "win32");
+  for (const state of ["untrusted", "trusted", "hooks", "user", "missing layers"] as const) {
+    roleTest(`F10 ensureThread refuses ${state} config at discovery before skills or start`, () =>
+      Effect.gen(function* () {
+        const { one, valid, open, start, calls, configs, layers } = yield* scenario();
+        yield* one.write(valid);
+        const runtime = yield* open;
+        const servers = { "orchestration-implementer": { url: "http://project.invalid" } };
+        configs.set(one.cwd, { mcp_servers: state === "trusted" ? servers : {} });
+        layers.set(
+          one.cwd,
+          state === "missing layers"
+            ? null
+            : [
+                {
+                  name: { type: "sessionFlags" },
+                  version: "1",
+                  config: { thread_unload_delay_secs: 0 },
+                },
+                {
+                  name:
+                    state === "user"
+                      ? { type: "user", file: "C:\\fixture\\user.toml" }
+                      : { type: "project", dotCodexFolder: one.cwd + "\\.codex" },
+                  version: "2",
+                  config: state === "hooks" ? { hooks: { Stop: [] } } : { mcp_servers: servers },
+                  disabledReason:
+                    state === "untrusted" ? "Add this folder as a trusted project." : null,
+                },
+              ],
+        );
+        const before = calls.length;
+        const result = yield* Effect.result(runtime.ensureThread(start(one)));
+        assert.deepEqual(
+          calls.slice(before).map(({ method }) => method),
+          ["initialize", "initialized", "config/read"],
+        );
+        assert.deepEqual(calls.at(-1)?.params, { cwd: one.cwd, includeLayers: true });
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure")
+          assert.equal(
+            Neon.reason(result.failure),
+            "Orchestration launch check: " +
+              (state === "user"
+                ? "Codex config defines the role server"
+                : state === "missing layers"
+                  ? "Codex config layers unavailable"
+                  : "Codex project config is not empty"),
+          );
+      }).pipe(Effect.scoped, Effect.provide(roleLayer)),
+    );
+  }
+
+  for (const [item, key] of [
+    ["F12", "include_collaboration_mode_instructions"],
+    ["F13", "tools.experimental_request_user_input.enabled"],
+  ] as const) {
+    roleTest(
+      `${item} ensureThread, resumeThread and forkThread disable ${key} only for roles`,
+      () =>
+        Effect.gen(function* () {
+          const { one, two, stock, valid, other, open, start, calls, layers } = yield* scenario();
+          yield* one.write(valid);
+          yield* two.write(other);
+          layers.set(two.cwd, [
+            {
+              name: { type: "project", dotCodexFolder: two.cwd + "\\.codex" },
+              version: "1",
+              config: {},
+            },
+          ]);
+          const runtime = yield* open;
+          const source = yield* runtime.ensureThread(start(stock));
+          const role = yield* runtime.ensureThread(start(one));
+          yield* runtime.resumeThread({ ...start(one), providerThread: role });
+          yield* runtime.forkThread({
+            ...start(two),
+            sourceProviderThread: source,
+            targetThreadId: two.threadId,
+          });
+          const loads = calls.filter(({ method }) =>
+            ["thread/start", "thread/resume", "thread/fork"].includes(method),
+          );
+          assert.deepEqual(
+            loads.map(({ method }) => method),
+            ["thread/start", "thread/start", "thread/resume", "thread/fork"],
+          );
+          assert.deepEqual(
+            loads.map(({ params }) => (params.config as Record<string, unknown>)[key]),
+            [undefined, false, false, false],
+          );
+          const reads = calls.filter(({ method }) => method === "config/read");
+          assert.deepEqual(
+            reads.map(({ params }) => params.includeLayers),
+            [false, true, true, true],
+          );
+        }).pipe(Effect.scoped, Effect.provide(roleLayer)),
+    );
+  }
+  roleTest(
+    "F13 startTurn steers once for an active async send, never for a late or unmanaged send",
+    () =>
+      Effect.gen(function* () {
+        const { one, stock, valid, open, start, calls, emit, reply } = yield* scenario();
+        yield* one.write(valid);
+        const runtime = yield* open;
+        const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const terminals = yield* Queue.unbounded<void>();
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) => {
+            events.push(event);
+            return event.type === "turn.terminal" ? Queue.offer(terminals, undefined) : Effect.void;
+          }),
+          Effect.forkScoped,
+        );
+        for (const thread of [one, stock]) {
+          const providerThread = yield* runtime.ensureThread(start(thread));
+          yield* runtime.startTurn({
+            ...makeCodexTestTurnInput({
+              threadId: thread.threadId,
+              providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("async-" + thread.threadId),
+              text: "packet",
+            }),
+            ...start(thread),
+          });
+        }
+        const send = Effect.fn("test.asyncSend")(function* (threadId: string, id: string) {
+          const item = {
+            type: "agentMessage",
+            delivery: "async",
+            phase: "final_answer",
+            questions: null,
+            id,
+            text: id,
+          };
+          const params = { threadId, turnId: "turn-" + threadId, item };
+          yield* emit({ method: "item/started", params: { ...params, startedAtMs: 1 } });
+          yield* emit({ method: "item/completed", params: { ...params, completedAtMs: 2 } });
+          if (id === "active")
+            yield* emit({ method: "item/completed", params: { ...params, completedAtMs: 2 } });
+        });
+        const finish = Effect.fn("test.finish")(function* (threadId: string) {
+          yield* emit({
+            method: "turn/completed",
+            params: {
+              threadId,
+              turn: makeCodexReplayTurn({ id: "turn-" + threadId, status: "completed" }),
+            },
+          });
+          yield* Queue.take(terminals);
+        });
+        const before = calls.length;
+        yield* send("native-one", "active");
+        yield* finish("native-one");
+        yield* send("native-one", "late");
+        yield* send("native-stock", "stock");
+        yield* finish("native-stock");
+        assert.deepEqual(
+          calls.slice(before).map(({ method, params }) => ({ method, params })),
+          [
+            {
+              method: "turn/steer",
+              params: {
+                threadId: "native-one",
+                expectedTurnId: "turn-native-one",
+                input: [{ type: "text", text: reply }],
+              },
+            },
+          ],
+        );
+        assert.deepEqual(
+          events.flatMap((e) => (e.type === "message.updated" ? [e.message.text] : [])),
+          ["stock"],
+        );
+        assert.deepEqual(
+          events.flatMap((e) =>
+            e.type === "turn_item.updated" && e.turnItem.type === "assistant_message"
+              ? [[e.turnItem.text, e.turnItem.delivery]]
+              : [],
+          ),
+          [["stock", "async"]],
+        );
+        assert.isFalse(events.some((e) => e.type === "runtime_request.updated"));
+      }).pipe(Effect.scoped, Effect.provide(roleLayer)),
+  );
+
   roleTest(
     "F3 ensureThread, resumeThread and forkThread mask every foreign MCP server in the cwd config",
     () =>

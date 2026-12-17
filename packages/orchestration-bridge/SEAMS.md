@@ -143,70 +143,71 @@ Codex launch file v1 `sandboxMode`, `writableRoots` and `networkAccess` are vali
 - B5.2 — :1016 (base :1013) Carry admitted role to turn encoder.
 - B5.3 — :1034 (base :1029) Full access and never for role turns regardless of runtime mode, overrides or extra roots.
 - B5.4 — :1095 (base :1085) No T3 turn append for roles.
-- B5.5 — :1870 (base :1832) Pass the admitted role to the thread encoder, including reloads.
-- B5.6 — :1881 (base :1839) Expose role sandbox and approval policy on thread RPCs.
-- B5.7 — :1890 (base :1843) Apply role-only server, text and switches; full access and never on every thread RPC.
-- B5.8 — :2432 (base :2353) Capture the same admission service on managed and existing Codex.
-- B5.9 — :2470 (base :2384) Check before client open and bind each app thread independently.
-- B5.10 — :2636 (base :2544) Disable all discovered skills in the role config.
-- B5.11 — :3004 (base :2853) Resolve inbound requests by native thread, not shared process.
-- B5.12 — :4445 (base :4272) Never incidentally resume a child for a multi-agent-disabled role.
-- B5.13 — :4653 (base :4479) Identify role text without changing restart messages.
-- B5.14 — :4658 (base :4483) Leave role packet text unchanged.
-- B5.15 — :6939 (base :6747) Suppress async questions.
-- B5.16 — :7042 (base :6848) Deny the native approval before interactive or automatic handling.
-- B5.17 — :7127 (base :6931) Deny the native approval before interactive or automatic handling.
-- B5.18 — :7202 (base :7004) Deny the native approval before interactive or automatic handling.
-- B5.19 — :7266 (base :7066) Deny the native approval before interactive or automatic handling.
-- B5.20 — :7375 (base :7173) Deny the native approval before interactive or automatic handling.
-- B5.21 — :7451 (base :7247) Deny the native approval before interactive or automatic handling.
-- B5.22 — :7522 (base :7316) Answer each native question ID without UI.
-- B5.23 — :8864 (base :8642) Recheck internal and capacity-retry turns.
-- B5.24 — :8903 (base :8674) Constrain internal MCP-triggered reload.
-- B5.25 — :8913 (base :8682) Apply checked permissions to each native turn.
-- B5.26 — :9309 (base :9074) Recheck before even the first incidental request.
-- B5.27 — :9317 (base :9079) Disable skills for on-demand loads.
-- B5.28 — :9320 (base :9080) Use checked on-demand config.
-- B5.29 — :9325 (base :9084) Constrain MCP on-demand load.
-- B5.30 — :9336 (base :9093) Finish the incidental admission scope.
-- B5.31 — :9441 (base :9195) Expose the guard for live manager paths.
-- B5.32 — :9501 (base :9254) Guard ensure before initialization and config discovery.
-- B5.33 — :9517 (base :9267) Apply checked start permissions.
-- B5.34 — :9569 (base :9313) Check both requested and owning app threads before resume.
-- B5.35 — :9584 (base :9318) Constrain explicit loads.
-- B5.36 — :9603 (base :9335) Prevent restart defaults from replacing full access or never.
-- B5.37 — :9682 (base :9412) Check compaction turn.
-- B5.38 — :9715 (base :9443) Check before injecting history.
-- B5.39 — :9767 (base :9490) Check turn ownership before goal dispatch and the normal retirement guard.
-- B5.40 — :9828 (base :9535) Keep undelivered handoffs on local admission failure.
-- B5.41 — :9834 (base :9549) Check live steering.
-- B5.42 — :9864 (base :9577) Omit T3 context on role steer.
-- B5.43 — :10661 (base :10370) Check snapshot reads.
-- B5.44 — :10697 (base :10404) Admit rollback before inspecting native history.
-- B5.45 — :10843 (base :10547) Constrain rollback reload.
-- B5.46 — :10890 (base :10592) Refuse tagged sources; validate Codex target before any request.
-- B5.47 — :10907 (base :10600) Use only the target file for a native fork.
-- B5.48 — :10948 (base :10639) Route fork approval traffic by new native ID.
-- B5.111 — :1842 (base :1831) Encode the role server and disable other config-layer servers without overlapping override keys.
-- B5.112 — :1969 (base :1891) Keep stock stdio environment overrides on the untagged path.
-- B5.113 — :2660 (base :2544) Read the role cwd's effective config strictly; refuse unreadable entries and a server with the role's name.
-- B5.114 — :2793 (base :2643) Track native-session MCP overrides, including disabled role-session servers.
-- B5.115 — :6442 (base :6255) Forget overrides on native thread close.
-- B5.116 — :8803 (base :8586) Carry override names into native resume.
-- B5.117 — :8827 (base :8609) Pin overrides only on successful resume.
-- B5.118 — :8846 (base :8627) Clear overrides when the native thread is already unloaded.
-- B5.119 — :8860 (base :8640) Accept the current role turn's preflight result.
-- B5.120 — :8873 (base :8649) Use checked config on roles; re-read on internal retries.
-- B5.121 — :8887 (base :8659) Reload to disable new role-session entries or drop stale overrides.
-- B5.122 — :9292 (base :9059) Keep MCP app failures in cause as well as payload.
-- B5.123 — :9532 (base :9280) Pin config overrides on successful thread start.
-- B5.124 — :9758 (base :9484) Dispatch stock /goal outside the normal turn pipeline.
-- B5.125 — :9818 (base :9527) Forward the checked role config to the native start.
-- B5.126 — :9957 (base :9669) Clear overrides on archive.
-- B5.127 — :10600 (base :10311) Keep MCP sign-in failures in cause as well as payload.
-- B5.128 — :10838 (base :10543) Discover overrides for rollback reload using the admitted cwd.
-- B5.146 — :5860 (base :5680) Keep managed async deltas out of the user stream pending classification.
-- B5.147 — :6547 (base :6359) Track the async item before deltas; defer final-answer handling until completion.
+- B5.5 — :1872 (base :1832) Pass the admitted role to the thread encoder, including reloads.
+- B5.6 — :1883 (base :1839) Expose role sandbox and approval policy on thread RPCs.
+- B5.7 — :1892 (base :1843) Apply role-only MCP, instructions, full access and never; disable mode text and experimental user input on all loads.
+- B5.8 — :2436 (base :2353) Capture the same admission service on managed and existing Codex.
+- B5.9 — :2474 (base :2384) Check before client open and bind each app thread independently.
+- B5.10 — :2640 (base :2544) Disable all discovered skills in the role config.
+- B5.11 — :3020 (base :2853) Resolve inbound requests by native thread, not shared process.
+- B5.12 — :4461 (base :4272) Never incidentally resume a child for a multi-agent-disabled role.
+- B5.13 — :4669 (base :4479) Identify role text without changing restart messages.
+- B5.14 — :4674 (base :4483) Leave role packet text unchanged.
+- B5.15 — :6953 (base :6746) Suppress managed async items. For each active send, issue one fixed reply fenced to its native turn.
+- B5.16 — :7087 (base :6848) Deny the native approval before interactive or automatic handling.
+- B5.17 — :7172 (base :6931) Deny the native approval before interactive or automatic handling.
+- B5.18 — :7247 (base :7004) Deny the native approval before interactive or automatic handling.
+- B5.19 — :7311 (base :7066) Deny the native approval before interactive or automatic handling.
+- B5.20 — :7420 (base :7173) Deny the native approval before interactive or automatic handling.
+- B5.21 — :7496 (base :7247) Deny the native approval before interactive or automatic handling.
+- B5.22 — :7567 (base :7316) Answer each native question ID without UI.
+- B5.23 — :8909 (base :8642) Recheck internal and capacity-retry turns.
+- B5.24 — :8948 (base :8674) Constrain internal MCP-triggered reload.
+- B5.25 — :8958 (base :8682) Apply checked permissions to each native turn.
+- B5.26 — :9354 (base :9074) Recheck before even the first incidental request.
+- B5.27 — :9362 (base :9079) Disable skills for on-demand loads.
+- B5.28 — :9365 (base :9080) Use checked on-demand config.
+- B5.29 — :9370 (base :9084) Constrain MCP on-demand load.
+- B5.30 — :9381 (base :9093) Finish the incidental admission scope.
+- B5.31 — :9486 (base :9195) Expose the guard for live manager paths.
+- B5.32 — :9546 (base :9254) Guard ensure before initialization and config discovery.
+- B5.33 — :9562 (base :9267) Apply checked start permissions.
+- B5.34 — :9614 (base :9313) Check both requested and owning app threads before resume.
+- B5.35 — :9629 (base :9318) Constrain explicit loads.
+- B5.36 — :9648 (base :9335) Prevent restart defaults from replacing full access or never.
+- B5.37 — :9727 (base :9412) Check compaction turn.
+- B5.38 — :9760 (base :9443) Check before injecting history.
+- B5.39 — :9812 (base :9490) Check turn ownership before goal dispatch and the normal retirement guard.
+- B5.40 — :9873 (base :9535) Keep undelivered handoffs on local admission failure.
+- B5.41 — :9879 (base :9549) Check live steering.
+- B5.42 — :9909 (base :9577) Omit T3 context on role steer.
+- B5.43 — :10706 (base :10370) Check snapshot reads.
+- B5.44 — :10742 (base :10404) Admit rollback before inspecting native history.
+- B5.45 — :10888 (base :10547) Constrain rollback reload.
+- B5.46 — :10935 (base :10592) Refuse tagged sources; validate Codex target before any request.
+- B5.47 — :10952 (base :10600) Use only the target file for a native fork.
+- B5.48 — :10993 (base :10639) Route fork approval traffic by new native ID.
+- B5.111 — :1844 (base :1831) Encode the role server and disable other config-layer servers without overlapping override keys.
+- B5.112 — :1973 (base :1891) Keep stock stdio environment overrides on the untagged path.
+- B5.113 — :2664 (base :2544) Require all layers. Refuse nonempty project config and role-server names in any layer or effective config.
+- B5.114 — :2809 (base :2643) Track native-session MCP overrides, including disabled role-session servers.
+- B5.115 — :6457 (base :6255) Forget overrides on native thread close.
+- B5.116 — :8848 (base :8586) Carry override names into native resume.
+- B5.117 — :8872 (base :8609) Pin overrides only on successful resume.
+- B5.118 — :8891 (base :8627) Clear overrides when the native thread is already unloaded.
+- B5.119 — :8905 (base :8640) Accept the current role turn's preflight result.
+- B5.120 — :8918 (base :8649) Use checked config on roles; re-read on internal retries.
+- B5.121 — :8932 (base :8659) Reload to disable new role-session entries or drop stale overrides.
+- B5.122 — :9337 (base :9059) Keep MCP app failures in cause as well as payload.
+- B5.123 — :9577 (base :9280) Pin config overrides on successful thread start.
+- B5.124 — :9803 (base :9484) Dispatch stock /goal outside the normal turn pipeline.
+- B5.125 — :9863 (base :9527) Forward the checked role config to the native start.
+- B5.126 — :10002 (base :9669) Clear overrides on archive.
+- B5.127 — :10645 (base :10311) Keep MCP sign-in failures in cause as well as payload.
+- B5.128 — :10883 (base :10543) Discover overrides for rollback reload using the admitted cwd.
+- B5.146 — :5876 (base :5680) Keep managed async deltas out of the user stream.
+- B5.147 — :6562 (base :6359) Track managed async items before deltas without treating them as final answers.
+- B5.148 — :1594 (base :1582) Deduplicate fixed-reply attempts by async item within the turn.
 
 ### `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`
 
