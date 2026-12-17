@@ -24,6 +24,12 @@ export interface ProviderTextDeltaCoalescer {
     readonly finalText?: string;
     readonly emitEmpty?: boolean;
   }) => Effect.Effect<string>;
+  // orchestration-bridge seam
+  readonly discard: (input: {
+    readonly turnId: string;
+    readonly itemId: string;
+    readonly wasPublished: () => boolean;
+  }) => Effect.Effect<void>;
   readonly flushTurn: (
     turnId: string,
     discardItem?: (itemId: string) => boolean,
@@ -57,6 +63,8 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
       readonly onlyDirty: boolean;
       readonly releaseSchedule?: boolean;
       readonly discardItem?: (itemId: string) => boolean;
+      // orchestration-bridge seam
+      readonly wasPublished?: () => boolean;
     }) =>
       flushLock.withPermit(
         Effect.gen(function* () {
@@ -66,6 +74,9 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
             if (!options.predicate(message) || (options.onlyDirty && !message.dirty)) {
               continue;
             }
+            // orchestration-bridge seam
+            // Check under the flush lock: a pending flush may have just published the item.
+            if (options.wasPublished && !options.wasPublished()) continue;
             const discarded = options.discardItem?.(message.itemId) === true;
             updates.push({
               turnId: message.turnId,
@@ -152,6 +163,15 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
             return text;
           }),
         ),
+      // orchestration-bridge seam
+      discard: ({ turnId, itemId, wasPublished }) =>
+        drain({
+          predicate: (message) => message.turnId === turnId && message.itemId === itemId,
+          completed: true,
+          onlyDirty: false,
+          discardItem: () => true,
+          wasPublished,
+        }),
       flushTurn: (turnId, discardItem) =>
         drain({
           predicate: (message) => message.turnId === turnId,

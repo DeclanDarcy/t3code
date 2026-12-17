@@ -61,6 +61,7 @@ import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { withInlineContext } from "./ContextHandoffDelivery.ts";
+import { SERVER_FAILURE_INTERRUPT_NOTE } from "./RestartBackgroundNote.ts";
 import * as EventSink from "./EventSink.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -1136,6 +1137,7 @@ function makeLocalCommandHarness(input: {
           id: previousRunId,
           ordinal: 1,
           status: input.previousTurn.runStatus,
+          startedAt: now,
           rootNodeId:
             input.previousTurn.supersededTurn === true
               ? NodeId.make("previous-steered-root")
@@ -2303,6 +2305,11 @@ effectIt.effect.each([true, false])(
     }),
 );
 
+const historicalUser =
+  "[Historical user; user_message; thread=thread-native-account-command; run=prior; item=u; provider-thread=none; status=failed]\nEarlier packet";
+const historicalError =
+  "[Historical assistant; error; thread=thread-native-account-command; run=prior; item=e; provider-thread=none; status=failed]\nOrchestration launch check: policy_unset";
+
 effectIt.effect.each(["codex", "claudeAgent"] as const)(
   "F11 F14 ProviderTurnStartService.start sends only historical items and provenance to managed %s",
   (historyDriver) =>
@@ -2310,22 +2317,65 @@ effectIt.effect.each(["codex", "claudeAgent"] as const)(
       const harness = makeLocalCommandHarness({ text: "New packet", managed: true, historyDriver });
       yield* harness.start;
       const packet = harness.startTurn.mock.calls[0]?.[0].message.text;
-      const user =
-        "[Historical user; user_message; thread=thread-native-account-command; run=prior; item=u; provider-thread=none; status=failed]\nEarlier packet";
-      const error =
-        "[Historical assistant; error; thread=thread-native-account-command; run=prior; item=e; provider-thread=none; status=failed]\nOrchestration launch check: policy_unset";
       if (historyDriver === "codex") {
         expect(harness.injectHistory).toHaveBeenCalledTimes(1);
         const history = harness.injectHistory.mock.calls[0]![0];
         expect(historyResponseItems(history.messages, history.context)).toEqual([
-          { type: "message", role: "user", content: [{ type: "input_text", text: user }] },
-          { type: "message", role: "assistant", content: [{ type: "output_text", text: error }] },
+          {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: historicalUser }],
+          },
+          {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: historicalError }],
+          },
         ]);
         expect(packet).toBe("New packet");
       } else {
-        expect(packet).toBe([user, error, "[Current user; user_message]\nNew packet"].join("\n\n"));
+        expect(packet).toBe(
+          [historicalUser, historicalError, "[Current user; user_message]\nNew packet"].join(
+            "\n\n",
+          ),
+        );
       }
     }),
+);
+
+effectIt.effect.each([
+  { historyDriver: "claudeAgent", managed: true, noHistory: false },
+  { historyDriver: "claudeAgent", managed: true, noHistory: true },
+  { historyDriver: "codex", managed: true, noHistory: false },
+  { historyDriver: "claudeAgent", managed: false, noHistory: false },
+  { historyDriver: "antigravity", managed: true, noHistory: false },
+] as const)("F18 ProviderTurnStartService.start positions the restart notice for %j", (input) =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      ...input,
+      text: "New packet",
+      previousTurn: { runStatus: "failed", turnStatus: "interrupted" },
+    });
+    yield* harness.start;
+    const text = harness.startTurn.mock.calls[0]![0].message.text;
+    if (input.historyDriver === "codex" || input.noHistory) {
+      expect(harness.injectHistory).toHaveBeenCalledTimes(input.historyDriver === "codex" ? 1 : 0);
+      expect(text).toBe(SERVER_FAILURE_INTERRUPT_NOTE + "\n\nNew packet");
+    } else if (input.managed && input.historyDriver === "claudeAgent") {
+      expect(text).toBe(
+        [
+          SERVER_FAILURE_INTERRUPT_NOTE,
+          historicalUser,
+          historicalError,
+          "[Current user; user_message]\nNew packet",
+        ].join("\n\n"),
+      );
+    } else {
+      expect(text).toContain(
+        [historicalError, SERVER_FAILURE_INTERRUPT_NOTE, "User message:\nNew packet"].join("\n\n"),
+      );
+    }
+  }),
 );
 
 effectIt.effect(

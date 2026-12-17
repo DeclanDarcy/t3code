@@ -1593,6 +1593,7 @@ interface ActiveCodexTurnContext {
   readonly asyncMessageIds: Set<string>;
   // orchestration-bridge seam
   repliedAsyncMessageIds?: Set<string>;
+  publishedRolePartials?: Set<string>;
   readonly itemPositions: Map<
     string,
     { readonly ordinal: number; readonly startedAt: DateTime.Utc }
@@ -2672,14 +2673,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.mapError(() => RoleLaunch.failure("Codex config unavailable")),
             );
           if (layers == null) return yield* RoleLaunch.failure("Codex config layers unavailable");
-          // A full-access start trusts the cwd, activating even disabled project layers.
+          // Full access trusts the folder. Even a hooks-only layer reports empty config.
           const tables: unknown[] = [config.mcp_servers];
           for (const layer of layers) {
+            if (layer.name.type === "project")
+              return yield* RoleLaunch.failure(
+                "Codex project config present: " + layer.name.dotCodexFolder,
+              );
             const raw = layer.config;
             if (raw === null || typeof raw !== "object" || Array.isArray(raw))
               return yield* RoleLaunch.failure("Codex config has an unreadable layer");
-            if (layer.name.type === "project" && Object.keys(raw).length > 0)
-              return yield* RoleLaunch.failure("Codex project config is not empty");
             if ("mcp_servers" in raw) tables.push(raw.mcp_servers);
           }
           for (const table of tables) {
@@ -4950,6 +4953,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 driver: CODEX_PROVIDER,
                 turnItem: artifacts.turnItem,
               });
+              // orchestration-bridge seam
+              if (update.completed) context.publishedRolePartials?.delete(update.itemId);
+              else if (launches.get(context.input.threadId))
+                (context.publishedRolePartials ??= new Set()).add(update.itemId);
               if (finalAnswerItem && update.completed && !update.discarded) {
                 imageTurn(update.turnId).answer = message;
                 yield* Ref.update(completedFinalAnswerTextsByTurn, (current) => {
@@ -6966,15 +6973,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               launch &&
               (payload.item.delivery === "async" || context.asyncMessageIds.has(payload.item.id))
             ) {
-              // Delivery can first be marked async at completion. Replace buffered text
-              // without emitting an empty item or flushing unrelated messages.
+              // Delivery can first be marked async at completion, after a partial was visible.
               context.asyncMessageIds.add(payload.item.id);
               context.retriedFinalAnswers?.delete(payload.item.id);
-              yield* agentMessageDeltas.complete({
+              yield* agentMessageDeltas.discard({
                 turnId: payload.turnId,
                 itemId: payload.item.id,
-                finalText: "",
-                emitEmpty: false,
+                wasPublished: () => context.publishedRolePartials?.has(payload.item.id) === true,
               });
               yield* untrackFinalAnswer;
               if (
