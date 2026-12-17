@@ -61,7 +61,46 @@ The Windows adapter cases share `Adapters/CodexAdapterV2.testkit.ts:24`. They ca
 - Session and registration: `missing or ambiguous role MCP server`, `role MCP thread header mismatch`, `live launch context changed`, `native thread mismatch`, `resume thread mismatch`, `live Claude thread mismatch`, `Claude MCP registration timed out`, `Claude MCP registration failed`.
 - A Claude hook denial is a native `PreToolUse` deny, not a retry. It says `Tool not permitted.`, `Path required.`, `Invalid search pattern.`, `Invalid search glob.`, `Outside allowed roots.`, `Protected write.` or `Invalid or protected path, or read log unavailable.`, followed by ` Allowed roots: ` and the resolved roots separated by comma-space, `none` or `unprotected paths`.
 
-## Dedicated replay integration run
+## E11 — checks and comparison
+
+**E11 outcome: no remaining failure unique to head was observed. The suites are not green.** The raw server head had 250 failed assertions and two file-level errors. One was the superseded manager expectation below. The other **249 assertions and two file-level errors** also failed alone on the pinned base. This is a comparison after the targeted reruns, not a new aggregate run. The union below includes a base-only CLI assertion too. Five head failures passed on the D: base but failed on the C: base under the same drive placement as head. Two more agent-scope failures failed differently on D: and identically on C:. Both base locations are shown. The fork's stock paths were not changed to address host failures. Chromium was unavailable in the isolated profile; no download or live-browser substitution was made.
+
+Base `06782639edf63f61b5bb1552d7a78918545689e8`; implementation `65e2ffb7d123747167e753a5027b8d26a86ff6eb` on `o-fork-b5`. Windows, Node 26.14.0, pnpm 12.26.0, Vitest 5.1.2. The checkout and pinned base archive were installed with `--offline --frozen-lockfile --ignore-scripts --store-dir D:\fork-build\b5\pnpm-store` after SEEDED, exit 0 (535.30 s checkout; 1,170.11 s D: archive; 325.51 s C: archive). No registry fetch, provider, replay recording, live instance or OPO probe. Separate synthetic profile, home and temp directories; tests used the repository's testkits.
+
+- `vp run --no-cache lint packages/orchestration-bridge packages/provider-core apps/server`: 1,793 files, zero errors, ten warnings outside changed files, 2.9 s, exit 0. The three package typechecks (`vp run --no-cache --filter <package> typecheck`) passed: bridge 0.98 s, provider-core 2.40 s, server 8.05 s, each exit 0. Server includes the four replay recorders. Informational Effect suggestions were not errors.
+- The six-file targeted rerun (start, steer, history, Claude, Codex, TF8 including reverse controls) passed 15 tests, 726 filtered, 33.92 s, exit 0 after the explicit resume tests. This predates replacement of E7. After the owner decision the updated E1/E6/E7 native case passed alone (3.83 s, exit 0); bridge passed 18/18 (5.03 s), Codex adapter 211/211 (81.30 s), Codex replay 28/28 (183.06 s), each exit 0. The unmodified Codex adapter suite at base passed 210/210 (44.30 s file time); Claude 338 passed/2 failed at base (23.21 s) and 341/2 at head (27.19 s). All 117 Neon tests passed at base (304.26 s file time) and head (295.98 s).
+- `ProviderSessionManager.test.ts:2758` originally required foreign servers even in a managed Codex session (G6–G9). That old assertion passed alone at base (5.48 s) and failed alone in the initial head run (3.30 s). E3 changes this expectation, not the gateway's upstream eligibility check. At `1d2e165cb8` the corrected test passed alone (6.98 s) and all 68 tests in that file passed (20.65 s), both exit 0. No production change to satisfy a stale test. The separate replay harness correction is recorded under the settled question below.
+- Provider-core's `src/server/instanceEnvironment.test.ts:134` expects forward slashes, but native Windows home expansion returns backslashes. Same failure alone at base (1.41 s) and head (1.16 s), one selected, exit 1 each; unchanged.
+- The full package runs used `vp test run --no-cache --fileParallelism --maxWorkers=6` with explicit tracked test paths. Each report's file list was compared against its manifest. The head run was rolling: groups before a subsequent change are **not** relabelled fresh. The manager correction and final E7 results above supersede their earlier affected runs; the other files' results stand. Results below are raw observations, not a claim that a single final all-green invocation occurred. Durations are elapsed seconds including process startup; P/F/S = passed/failed/skipped. File-level setup or collection errors are not additional failed assertions.
+
+| Package | Files | Base P/F/S · seconds · exit | Initial head P/F/S · seconds · exit |
+| --- | ---: | --- | --- |
+| orchestration-bridge | 6 | 18/0/0 · 30.22 s · 0 | 18/0/0 · 5.51 s · 0 |
+| provider-core | 22 | 105/1/33 · 9.79 s · 1 | 105/1/33 · 3.82 s · 1 |
+| server | 558 | 6528/245/164 + 2 file-level · 6143.17 s · 1 | 6531/250/164 + 2 file-level · 5973.18 s · 1 |
+
+Server batches use consecutive files from the sorted tracked list, 35 at a time except the last. Nonzero means the individual command exited 1, not a single process spanning all batches.
+
+| Server files (one-based) | Base P/F/S · seconds · exit | Initial head P/F/S · seconds · exit |
+| --- | --- | --- |
+| 1–35 | 225/3/8 · 238.79 s · 1 | 225/3/8 · 153.53 s · 1 |
+| 36–70 | 218/47/6 + 1 file-level · 129.70 s · 1 | 218/47/6 + 1 file-level · 129.66 s · 1 |
+| 71–105 | 201/9/4 · 33.00 s · 1 | 200/10/4 · 27.43 s · 1 |
+| 106–140 | 396/3/3 · 642.51 s · 1 | 396/3/3 · 665.02 s · 1 |
+| 141–175 | 281/1/0 · 102.98 s · 1 | 281/1/0 · 69.22 s · 1 |
+| 176–210 | 1161/9/11 · 160.95 s · 1 | 1166/9/11 · 142.11 s · 1 |
+| 211–245 | 479/7/0 · 371.37 s · 1 | 481/8/0 · 367.23 s · 1 |
+| 246–280 | 433/4/0 · 430.06 s · 1 | 433/4/0 · 400.56 s · 1 |
+| 281–315 | 627/5/1 · 832.69 s · 1 | 627/5/1 · 837.86 s · 1 |
+| 316–350 | 121/2/0 · 318.01 s · 1 | 121/2/0 · 318.29 s · 1 |
+| 351–385 | 322/12/52 + 1 file-level · 55.72 s · 1 | 319/15/52 + 1 file-level · 44.03 s · 1 |
+| 386–420 | 287/37/41 · 614.47 s · 1 | 287/37/41 · 613.02 s · 1 |
+| 421–455 | 372/3/9 · 43.18 s · 1 | 372/3/9 · 48.49 s · 1 |
+| 456–490 | 287/33/0 · 243.97 s · 1 | 287/33/0 · 245.54 s · 1 |
+| 491–525 | 421/42/0 · 391.91 s · 1 | 421/42/0 · 383.40 s · 1 |
+| 526–558 | 697/28/29 · 1533.85 s · 1 | 697/28/29 · 1527.80 s · 1 |
+
+### Dedicated replay integration run
 
 All 11 `apps/server/src/orchestration-v2/testkit/*Replay*.integration.test.ts` files, three workers, no cache, both from C: with D: scratch. Both ran 165 tests, 164 passed, **one failed**, none skipped, exit 1; base 390.59 s wall, head 401.93 s wall. Counts below are pass/fail at **each** revision. Times per file are Vitest end minus start, not additive across workers.
 
@@ -80,6 +119,599 @@ All 11 `apps/server/src/orchestration-v2/testkit/*Replay*.integration.test.ts` f
 | PiReplayFixtures | 8/0 | 33.07 | 76.67 |
 
 The failure was `command_output_streaming/claudeAgent`: the assertion expected a running command's output, got undefined. Alone it failed identically at base (9.23 s) and head (9.28 s), each one selected, exit 1. Underlying cause unknown. No fixture changed.
+
+### Storage-cleanup cases with colliding names
+
+`apps/server/src/storageCleanup.test.ts:2912` has four parameter rows but only two distinct full names. The runner's title filter cannot distinguish them. Used the installed `vite-plus/test/node` API, runtime collection (static collection sees only `applies %j`), `isolate: true`, one worker and a separate `runTestSpecifications` with exactly one `testIds` entry for each row. Verified that the sole executed test had that ID. An initial JSON reporter initialization error supplied no result; the following observations use the returned test states directly. Each expected worktree outcome failed its assertion on both revisions; cause unknown. Seconds by row exclude collection. Whole invocations including setup: base 133.23 s, head 70.54 s, exit 1 each.
+
+| ID | Policy and input | Expected outcome | Base s | Head s |
+| --- | --- | --- | ---: | ---: |
+| `-270890370_21_24` | uncommitted-changes, .env | removed | 6.44 | 6.24 |
+| `-270890370_21_25` | uncommitted-changes, notes.txt | kept | 5.49 | 4.55 |
+| `-270890370_21_26` | tracked-changes, notes.txt | removed | 11.36 | 5.26 |
+| `-270890370_21_27` | tracked-changes, tracked.txt | kept | 5.64 | 4.19 |
+
+### Isolated server failures
+
+Each named case was selected by itself with one worker. File setup/collection failures were rerun by file. Durations are seconds per invocation, including startup; F = exit 1, P = exit 0. Base means the D: archive unless a second, C: baseline is shown; C: used the same pinned archive and its own frozen offline install. The observed error category is not a claim that an underlying cause is known.
+
+**`apps/server/scripts/migrate-dev-db.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| migrate-dev-db refuses to drop from the shared database through a symlink or a hard link | F 23.90 | F 25.45 | Symlink denied |
+
+**`apps/server/src/assets/AssetAccess.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| AssetAccess moves an HTML preview's revision only for the page and the files it requested | F 3.27 | F 3.16 | Assertion; unknown |
+
+**`apps/server/src/checkpointing/CheckpointDiffQuery.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| shares the turn and full-thread diff budget across real Git batches | F 133.35 | F 135.58 | Timeout (120000 ms); unknown |
+
+**`apps/server/src/cli/install.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| t3 install asks npx users without a t3 command once per minor release and installs on yes | F 1.29 | F 2.21 | Assertion; unknown |
+| t3 install installs the running runtime, records it, and never replaces another t3 | F 2.43 | F 2.16 | Symlink denied |
+
+**`apps/server/src/cli/invocation.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| manual server installation ownership names the launcher that started a downloaded runtime | F 1.72 | F 1.62 | Symlink denied |
+| manual server installation ownership requires the npm prefix's bin to point to the running package | F 1.65 | F 1.27 | Assertion; unknown |
+| root CLI commands keeps a user-installed Node reachable when the command runs under sudo | F 1.10 | P 0.94 | Assertion; unknown |
+| root CLI commands names this install's launcher when t3 is not on PATH | F 1.30 | F 1.23 | Symlink denied |
+
+**`apps/server/src/cli/pair.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| t3 pair rejects a server on another protocol before opening its database | F 3.53 | F 2.95 | Assertion; unknown |
+
+**`apps/server/src/cli/project.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| renames and removes a project added through a symlink by its real folder | F 4.42 | F 4.41 | Symlink denied |
+
+**`apps/server/src/cli/uninstall.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| t3 uninstall launcher claims only a launcher that points into this home's runtime tree | F 2.46 | F 2.81 | Symlink denied |
+
+**`apps/server/src/cli/up.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| t3 up keeps service changes and access settings consistent: a failed update keeps service.env match… | F 3.85 | F 4.04 | Assertion; unknown |
+| t3 up keeps service changes and access settings consistent: the local network opens | F 3.84 | F 3.46 | Assertion; unknown |
+
+**`apps/server/src/cli/update.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| t3 update launcher keeps the runtime a repointed launcher off PATH points at with a record cut short after the read | F 2.15 | F 2.17 | Symlink denied |
+| t3 update launcher keeps the runtime a repointed launcher off PATH points at with an empty launcher record | F 2.12 | F 2.00 | Symlink denied |
+| t3 update launcher keeps the runtime a repointed launcher off PATH points at with an unterminated launcher record | F 1.80 | F 1.93 | Symlink denied |
+| t3 update launcher keeps the runtime a repointed launcher off PATH points at with no launcher records | F 1.92 | F 1.96 | Symlink denied |
+| t3 update launcher keeps the runtime a repointed launcher off PATH points at with whole launcher records | F 1.90 | F 1.94 | Symlink denied |
+| t3 update launcher keeps the runtime a repointed launcher off PATH points at with Windows launcher records | F 1.85 | F 1.93 | Symlink denied |
+| t3 update launcher leaves a plain copy or a foreign symlink alone | F 1.90 | F 2.06 | Symlink denied |
+| t3 update launcher updates the version a legacy symlink runs using a symlink to the T3 home | F 1.75 | F 1.85 | Symlink denied |
+| t3 update launcher updates the version a legacy symlink runs using the physical T3 home | F 1.99 | F 2.32 | Symlink denied |
+
+**`apps/server/src/cloud/bootService.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| boot service install does not enable lingering for root under sudo | F 2.80 | F 2.91 | Unsupported service base directory |
+| boot service install enables lingering before installing and repairs stopped or disabled services | F 1.46 | F 1.48 | Unsupported service base directory |
+| boot service install enables lingering to bring up an unreachable user manager when logind does not know the user | F 2.60 | F 1.30 | Unsupported service base directory |
+| boot service install fails before installing files or validating a runtime when lingering needs an administrator | F 1.33 | F 1.41 | Unsupported service base directory |
+| boot service install hands the whole install to systemd without changing the running service | F 2.18 | F 1.78 | Unsupported service base directory |
+| boot service install install with start=false rewrites files, preserves service.env, and marks a restart pending on linux | F 3.58 | F 2.38 | Unsupported service base directory |
+| boot service install installs an older CLI after the newer service was uninstalled on linux | F 3.30 | F 1.58 | Unsupported service base directory |
+| boot service install installs, discovers, restarts, and uninstalls with $XDG_CONFIG_HOME empty | F 2.00 | F 1.58 | Unsupported service base directory |
+| boot service install installs, discovers, restarts, and uninstalls with $XDG_CONFIG_HOME manager-only | F 2.67 | F 2.02 | Assertion; unknown |
+| boot service install installs, discovers, restarts, and uninstalls with $XDG_CONFIG_HOME manager-unavailable | F 2.89 | F 1.91 | Unsupported service base directory |
+| boot service install installs, discovers, restarts, and uninstalls with $XDG_CONFIG_HOME relative | F 1.74 | F 1.35 | Unsupported service base directory |
+| boot service install installs, discovers, restarts, and uninstalls with $XDG_CONFIG_HOME relocated | F 1.80 | F 1.48 | Unsupported service base directory |
+| boot service install installs, discovers, restarts, and uninstalls with $XDG_CONFIG_HOME shell-only | F 2.47 | F 1.45 | Assertion; unknown |
+| boot service install installs, discovers, restarts, and uninstalls with $XDG_CONFIG_HOME unset | F 2.26 | F 1.59 | Unsupported service base directory |
+| boot service install leaves the enclosing project off the launch agent PATH from a subdirectory | F 1.40 | F 1.38 | Symlink denied |
+| boot service install pauses only this home's running service for maintenance, even when it fails | F 2.73 | F 1.79 | Unsupported service base directory |
+| boot service install preserves a newer version that finishes updating during stop on linux | F 3.49 | F 2.10 | Unsupported service base directory |
+| boot service install puts the runtime an update installs on PATH through a symlinked T3 home | F 1.72 | F 1.43 | Symlink denied |
+| boot service install puts the runtime an update installs on the launch agent PATH | P 1.57 / C: F 4.19 | F 2.11 | Assertion; unknown; differs by base location |
+| boot service install queues an in-service restart without stopping the caller, even on handoff failure | F 1.57 | F 1.65 | Unsupported service base directory |
+| boot service install reports failed prerequisite probes without installing: systemctl --user show-environment | F 1.88 | F 1.55 | Unsupported service base directory |
+| boot service install reports the installed version across launcher protocols on linux | F 2.42 | F 1.67 | Unsupported service base directory |
+| boot service install restart and install leave a service that serves another T3 home alone | F 2.30 | F 1.83 | Unsupported service base directory |
+| boot service install restarts without overwriting a pending remote update | F 1.59 | F 1.36 | Unsupported service base directory |
+| boot service install waits a bounded time for the user manager lingering starts when it starts after three probes | F 2.23 | F 2.08 | Assertion; unknown |
+
+**`apps/server/src/cloud/CloudLink.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| clears and cancels pending host enrollment on unlink and skips stale host links | F 3.33 | F 2.71 | CloudLinkInternalError; unknown |
+| unlinks on startup and refuses to link when the policy turns Connect off | F 3.66 | F 2.95 | Assertion; unknown |
+
+**`apps/server/src/cloud/pinnedRuntime.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| prunePinnedRuntimes removes only completed runtimes nothing references | F 2.62 | F 2.52 | Symlink denied |
+
+**`apps/server/src/cloud/RelayClientLedger.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| File-level failure | F 0.84 | F 0.75 | No suite collected |
+
+**`apps/server/src/cloud/serviceLauncherClient.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| self-update launchers leaves unowned install files and PATH symlinks untouched after self-update | F 2.04 | F 1.98 | Symlink denied |
+| self-update launchers updates custom install and PATH launchers, including versions older than fromVersion | F 2.42 | F 1.64 | Symlink denied |
+| waits for a protocol-3 launcher to commit, then moves owned launchers using a service spelling | F 2.21 | F 1.84 | Symlink denied |
+| waits for a protocol-3 launcher to commit, then moves owned launchers using a symlink to the service home | F 2.23 | F 1.89 | Symlink denied |
+
+**`apps/server/src/cloud/userManagerOom.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| leaves the slice alone when oomd is not told to kill | F 1.10 | F 1.06 | Assertion; unknown |
+| mirrors the system manager's kill policy onto the user manager's root slice | F 1.15 | F 1.08 | Assertion; unknown |
+
+**`apps/server/src/device/LocalDeviceHost.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| configures supported emulator cameras for imagefile-capable SDK | F 1.61 | F 1.63 | Assertion; unknown |
+| configures supported emulator cameras for old SDK | F 1.60 | F 1.62 | Assertion; unknown |
+| keeps local Android and iOS available without ffmpeg | P 1.58 / C: F 1.86 | F 1.69 | Assertion; unknown; differs by base location |
+
+**`apps/server/src/environment/ServerEnvironment.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| ServerEnvironmentLive publishes proven install ownership only for manually updated servers | F 2.45 | F 2.46 | Symlink denied |
+
+**`apps/server/src/git/GitManager.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| GitManager createPullRequest opens a named head branch from the worktree it is checked out in | F 17.56 | F 17.10 | Symlink denied |
+
+**`apps/server/src/guest/GuestShareService.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| serves an image on the host only when an agent reply the guest sees shows it | F 9.92 | F 9.94 | GuestShareAccessError; unknown |
+
+**`apps/server/src/mcp/AgentMcpServers.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| lists a server several agents share once, with each file | F 2.23 | F 2.51 | Assertion; unknown |
+
+**`apps/server/src/mcp/toolkits/worktree/handlers.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| t3_worktree_handoff from a Full access thread runs an approved layout command | F 8.48 | F 8.48 | Assertion; unknown |
+
+**`apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| AntigravityAdapterV2 client file system serves confined reads and leaves edits to the agent's diff tools | F 5.07 | F 4.99 | Symlink denied |
+| AntigravityAdapterV2 workspace changes reads the folders the policy adds until they change or are removed | F 3.48 | F 3.96 | Symlink denied |
+
+**`apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| ClaudeAdapterV2 background wake turns a model change after a Claude Code update starts the new version, and only for the model change | F 4.18 | F 4.88 | Symlink denied |
+| ClaudeAdapterV2 native fork forks a session from its original directory after the workspace root changes | F 4.76 | F 5.35 | POSIX /workspace vs drive-qualified path |
+
+**`apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| OpenCode2 adapter keeps turn and steer attachment paths w… | F 4.30 | F 4.89 | Assertion; unknown |
+| OpenCode2 adapter sends only existing supported images as… | F 4.34 | F 5.06 | Assertion; unknown |
+
+**`apps/server/src/orchestration-v2/CheckpointRestoreSafety.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| counts a task folder's repository worktrees as part of what a restore changes | F 4.64 | F 4.22 | Symlink denied |
+
+**`apps/server/src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| names the repositories a rewind could not restore: one whose baseline is lost | F 7.15 | F 5.66 | Symlink denied |
+| rewinds a linked project folder's repositories to how each was before the turn | F 5.91 | F 6.87 | Symlink denied |
+
+**`apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| coordinates provider startup with cleanup-first | F 2.62 | F 2.59 | Assertion; unknown |
+| coordinates provider startup with startup-first | F 3.37 | F 2.90 | Assertion; unknown |
+| preserves recreation interrupts and retries, then fails the final attempt before provider start | F 2.76 | F 2.44 | Assertion; unknown |
+| recovers the local or newest pushed thread tip, else the current branch, remote default, or detached HEAD | F 11.08 | F 9.82 | ProviderTurnStartError; unknown |
+| restored setup respects async=false, exitCode=0, clearFails=undefined | F 123.58 | F 123.34 | Timeout (120000 ms); unknown |
+| restored setup respects async=false, exitCode=1, clearFails=undefined | F 129.20 | F 127.58 | Timeout (120000 ms); unknown |
+| restored setup respects async=true, exitCode=0, clearFails=undefined | F 124.63 | F 122.81 | Timeout (120000 ms); unknown |
+
+**`apps/server/src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| Claude Agent SDK replay fixtures runs command_output_streaming/claudeAgent through OrchestratorV2 using deterministic replay | F 8.41 | F 6.80 | No streaming output observed; unknown |
+
+**`apps/server/src/orchestration-v2/ThreadLaunchService.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| a thread started through a link below full access gets no worktree from a project's layout command | F 7.69 | F 8.13 | Assertion; unknown |
+| an agent's launch runs a project's approved layout command only when the thread that asked is in Full access | F 9.53 | F 9.25 | Assertion; unknown |
+| launches from stable with the fetched commit and remote PR base | F 9.39 | F 9.08 | Assertion; unknown |
+| launches from upstream/release with the fetched commit and remote PR base | F 8.93 | F 9.02 | Assertion; unknown |
+
+**`apps/server/src/os-jank.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| falls back to existing CLI dirs when probes return no PATH | F 1.41 | F 0.96 | Assertion; unknown |
+
+**`apps/server/src/peer/handoff/HandoffGit.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| handing a thread's git work to another checkout fetches the base a bundle builds on, and refuses work over the size limit | F 15.67 | F 14.96 | VcsProcessSpawnError; unknown |
+| handing a thread's git work to another checkout resolves relative submodule URLs against the destination remote and suppresses configured hooks during submodule checkout | F 31.93 | F 31.07 | HandoffGitStepError; unknown |
+| handing a thread's git work to another checkout runs no repository hooks, and its undo keeps a branch someone moved since | F 2.04 | F 1.58 | VcsProcessExitError; unknown |
+
+**`apps/server/src/preview/PortScanner.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| ignores a partial Windows netstat snapshot when one query exits nonzero | F 2.68 | F 1.48 | Assertion; unknown |
+
+**`apps/server/src/preview/PreviewBrowser.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| PreviewBrowser retains another version when installing 1.2.3 | F 2.93 | F 1.95 | Assertion; unknown |
+
+**`apps/server/src/preview/ServerBrowser.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| a click on a native select offers its options to the viewer and takes its choice | F 2.53 | F 2.31 | Chromium executable missing |
+
+**`apps/server/src/preview/ServerBrowserContexts.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| ServerBrowserContexts clears a profile by closing its open context before deleting its storage | F 1.35 | F 1.17 | Assertion; unknown |
+| ServerBrowserContexts keeps human profiles persistent without sharing their storage with agents | F 1.33 | F 1.24 | Assertion; unknown |
+
+**`apps/server/src/preview/ServerBrowserPage.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| File-level failure | F 1.40 | F 1.22 | Missing Chromium at setup; 4 passed, 18 skipped. Confirmed with text reporter: base F 1.94, head F 1.30. |
+
+**`apps/server/src/process/agentScope.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| AgentScope service follows a live memory or swap change at the next launch | P 3.23 / C: F 1.69 | F 3.24 | Assertion; unknown; differs by base location |
+| AgentScope service Force stop kills a thread's own scope but never a shared Codex scope (OOM policy false) | F 2.94 / C: F 4.83 | F 2.38 | D: missing cgroup file; C: same assertion as head; unknown |
+| AgentScope service Force stop kills a thread's own scope but never a shared Codex scope (OOM policy true) | F 2.98 / C: F 7.58 | F 2.77 | D: missing cgroup file; C: same assertion as head; unknown |
+| AgentScope service keeps shared Codex scopes running without attributing their OOM to the launch thread | F 2.85 | F 2.66 | Assertion; unknown |
+| AgentScope service labels a thread from its newest scope until its next session clears it | P 4.42 / C: F 1.80 | F 2.28 | Assertion; unknown; differs by base location |
+| AgentScope service stops agents a killed server left before startup completes | P 3.43 / C: F 1.71 | F 2.70 | Assertion; unknown; differs by base location |
+| AgentScope service stops leftover processes only in an active agent scope | F 2.87 | F 2.16 | Assertion; unknown |
+
+**`apps/server/src/process/externalLauncher.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| discovers and launches webstorm from a versioned macOS bundle | F 1.74 | F 1.50 | Assertion; unknown |
+| falls back to the PowerShell reveal whe… | F 1.66 | F 1.40 | Assertion; unknown |
+| keeps the PowerShell reveal when the re… | F 1.68 | F 1.30 | Assertion; unknown |
+
+**`apps/server/src/project/AgentSessionScanner.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| AgentSessionScanner scan folds linked git worktrees into their checkout and reports real origins | F 4.91 | F 3.22 | Symlink denied |
+
+**`apps/server/src/project/worktreeContainer.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| isWorktreeContainer is true only for a folder of worktrees around metadata that is no checkout | F 10.01 | F 9.31 | Symlink denied |
+
+**`apps/server/src/provider/acp/AntigravityChildWork.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| readAntigravityChildWork detects unread high-priority inbox wakes and trailing waking SYSTEM_MESSAGE steps | F 1.38 | F 1.49 | Symlink denied |
+| readAntigravityChildWork reads no transcript outside the child's own profile path | F 1.53 | F 1.74 | Symlink denied |
+
+**`apps/server/src/provider/CodexCliAuth.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| completes ChatGPT browser sign-in on the matching login notification | F 122.74 | F 123.01 | Timeout (120000 ms); unknown |
+| explains how to enable device code sign-in when ChatGPT refuses it | F 1.35 | F 1.42 | Assertion; unknown |
+| logs out through Codex after stopping sessions | F 1.09 | F 1.20 | ProviderSetupError; unknown |
+| publishes the client callback step and cancel stops the Codex login | F 122.71 | F 122.58 | Timeout (120000 ms); unknown |
+| publishes the server callback step and cancel stops the Codex login | F 122.58 | F 122.86 | Timeout (120000 ms); unknown |
+| publishes the undefined callback step and cancel stops the Codex login | F 121.29 | F 121.43 | Timeout (120000 ms); unknown |
+| signs in with an API key without exposing it on failure | F 121.29 | F 121.42 | Timeout (120000 ms); unknown |
+
+**`apps/server/src/provider/CodexInstallation.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| does not install a cached update the manifest has since withdrawn | F 7.73 | F 8.02 | Assertion; unknown |
+| downloads the pinned release when the local CLI is unsupported or broken: {"version":"0.155.9"} | F 1.27 | F 1.36 | Assertion; unknown |
+| downloads the pinned release when the local CLI is unsupported or broken: {"version":"0.156.1","appServerFails":true} | F 1.24 | F 1.35 | Assertion; unknown |
+| downloads the pinned release when the local CLI is unsupported or broken: {"version":"0.156.1","versionFails":true} | F 1.28 | F 1.43 | Assertion; unknown |
+| installs the complete verified package in tools/codex/version and survives a restart | F 1.58 | F 1.72 | Assertion; unknown |
+| keeps the managed install when an update fails its published checksum | F 2.07 | F 2.30 | Assertion; unknown |
+| preserves the invoked name of script volta-shim launcher symlinks | F 1.09 | F 1.21 | Symlink denied |
+| protects active process leases and removes the runtime after release | F 2.48 | F 2.70 | CodexInstallationError; unknown |
+| re-probes a npm bin symlink Codex after a restart only when its payload can change | F 1.20 | F 1.35 | Symlink denied |
+| rechecks a cached local executable when the shared manifest policy changes | F 1.16 | F 1.28 | CodexInstallationError; unknown |
+| rechecks compatibility after the local executable is replaced | F 1.12 | F 1.25 | CodexInstallationError; unknown |
+| recognizes an installed Codex after a temporary local probe failure clears | F 1.14 | F 1.25 | Symlink denied |
+| requires an update before running an older activated managed installation | F 2.38 | F 2.69 | CodexInstallationError; unknown |
+| returns a managed install the manifest withdraws to the pinned release | F 10.52 | F 11.46 | Assertion; unknown |
+| reuses installed Codex 0.156.0 without downloading or taking ownership of it | F 1.17 | F 1.28 | Assertion; unknown |
+| updates a managed install to OpenAI's newest release and never downgrades it | F 1.94 | F 2.19 | Assertion; unknown |
+| updates an older supported managed installation to the pinned release on startup | F 2.83 | F 3.21 | CodexInstallationError; unknown |
+
+**`apps/server/src/provider/CodexManagedRuntime.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| local Codex additional account shares home state without routing owned tokens through ambient CLI overrides | F 5.76 | F 5.89 | ProviderSetupError; unknown |
+| managed Codex additional account shares home state without routing owned tokens through ambient CLI overrides | F 3.95 | F 4.78 | ProviderSetupError; unknown |
+
+**`apps/server/src/provider/Drivers/ClaudeExecutable.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| claudeProgramReader follows a bare command name through PATH | F 3.31 | F 3.76 | Symlink denied |
+
+**`apps/server/src/provider/Drivers/ClaudeMaintenance.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| ClaudeMaintenance advertises the installable version for malformed feed | F 1.79 | F 1.89 | Symlink denied |
+| ClaudeMaintenance advertises the installable version for new native release | F 3.46 | F 3.73 | Symlink denied |
+| ClaudeMaintenance advertises the installable version for npm install | F 1.37 | F 1.53 | Assertion; unknown |
+| ClaudeMaintenance advertises the installable version for stable channel | F 3.33 | F 4.32 | Symlink denied |
+| ClaudeMaintenance advertises the installable version for unavailable feed | F 1.64 | F 1.93 | Symlink denied |
+| ClaudeMaintenance bounds stalled feed bodies and skips disabled update checks | F 1.22 | F 1.32 | Symlink denied |
+
+**`apps/server/src/provider/Drivers/ClaudeSkills.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| discoverClaudeSkills merges plugin enablement and selects installs in native registry order | F 1.34 | F 1.61 | Symlink denied |
+
+**`apps/server/src/provider/Drivers/CodexDriver.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| CodexDriver managed catalog keeps its account label and token together: during-probe | F 123.30 | F 123.71 | Timeout (120000 ms); unknown |
+| CodexDriver managed catalog keeps its account label and token together: unchanged | F 2.42 | F 2.97 | Assertion; unknown |
+| CodexDriver points a shadow home's bundled marketplace at the shadow CODEX_HOME | F 2.99 | F 3.45 | ProviderDriverError; unknown |
+
+**`apps/server/src/provider/ProviderRegistry.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| ProviderRegistry ProviderRegistry.layer rebuilds only instances missing their CLI when a refresh finds a new login-shell PATH | F 8.42 | F 8.85 | Assertion; unknown |
+
+**`apps/server/src/resourceTelemetry/HostResources.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| HostResources.layer keeps T3 pressure readable while discovery mounts are pending or stalled | F 1.91 | F 2.05 | Assertion; unknown |
+
+**`apps/server/src/review/ReviewService.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| ReviewService allows a project's tracked folders outside the project folder | F 2.41 | F 2.68 | Symlink denied |
+| ReviewService allows previous custom worktree locations but never a filesystem root | F 2.84 | F 3.09 | Symlink denied |
+
+**`apps/server/src/serverSettings.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| publishes edits made before the restored settings watch is registered | F 4.42 | F 4.80 | Symlink denied |
+| server settings saves through a symlinked settings file without replacing the link | F 4.04 | F 4.87 | Symlink denied |
+
+**`apps/server/src/serviceLauncher.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| service state persistence adopts a legacy install record without rewriting it | F 3.36 | F 2.38 | Unknown |
+| service state persistence backs up a delete database and restores its final state | F 7.67 | F 8.63 | Symlink denied |
+| service state persistence backs up a wal database and restores its final state | F 7.39 | F 6.22 | Symlink denied |
+| service state persistence backs up a wal-crash database and restores its final state | F 2.98 | F 4.91 | Symlink denied |
+| service state persistence commits and repoints launchd only after the trial reports prepared | F 1.38 | F 1.43 | PlatformError; unknown |
+| service state persistence commits and repoints systemd after a protocol-3 local upgrade only after the trial reports prepared | F 1.43 | F 1.70 | PlatformError; unknown |
+| service state persistence commits and repoints Task Scheduler only after the trial reports prepared | F 1.57 | F 1.70 | PlatformError; unknown |
+| service state persistence holds its lock while it serves and stops the server over IPC, marker set | F 1.81 | F 1.92 | Unknown |
+| service state persistence keeps a durable commit through unit failure and retries a failed reload on restart | F 1.80 | F 1.86 | PlatformError; unknown |
+| service state persistence keeps a pending update while owned and rolls a failed resumed trial back to the other owner's writes | F 124.19 | F 124.56 | Timeout (120000 ms); unknown |
+| service state persistence recovers a rolled-back update with unit 1.0.0 and preserves an intentional downgrade | F 4.42 | F 3.50 | Unsupported service base directory |
+| service state persistence refuses a backup that cannot fit and leaves the server running | F 1.79 | F 1.99 | PlatformError; unknown |
+| service state persistence repoints the systemd unit the manager loads when environment.d moves XDG_CONFIG_HOME | F 1.97 | F 2.29 | Unsupported service base directory |
+| service state persistence restores the database when a migrating trial exits, with the database a dangling symlink | F 6.75 | F 7.99 | Symlink denied |
+| service state persistence restores the database when a migrating trial exits, with the database a file | F 2.91 | F 2.81 | Assertion; unknown |
+| service state persistence restores the database when a migrating trial exits, with the database a symlink | F 6.95 | F 7.74 | Symlink denied |
+| service state persistence rolls back invalid trials with the startup environment | F 1.80 | F 1.94 | Unsupported service base directory |
+| service state persistence starts no trial when stopped during the pre-update backup | F 1.89 | F 1.99 | Unknown |
+| service state persistence starts the installed runtime when the service state file is missing | F 5.37 | F 5.84 | Unknown |
+| service state persistence waits for disk recovery during database probe error without losing the update lifecycle | F 5.32 | F 4.79 | Unknown |
+| service state persistence waits for disk recovery during failed trial start without losing the update lifecycle | F 1.56 | F 1.75 | Unknown |
+| service state persistence waits for disk recovery during home probe error without losing the update lifecycle | F 5.03 | F 5.84 | Unknown |
+| service state persistence waits for disk recovery during log write fails without losing the update lifecycle | F 5.21 | F 4.70 | Unknown |
+| service state persistence waits for disk recovery during pending update without losing the update lifecycle | F 2.95 | F 3.01 | Unknown |
+| service state persistence waits for disk recovery during startup without losing the update lifecycle | F 3.89 | F 4.97 | Unknown |
+| service state persistence waits for disk recovery during trial exit without losing the update lifecycle | F 1.69 | F 1.72 | Unknown |
+| service state persistence waits for disk recovery during update handoff without losing the update lifecycle | F 2.54 | F 2.92 | Unknown |
+| service state persistence waits without exiting and restarts once the other owner releases the T3 home | F 123.72 | F 124.17 | Timeout (120000 ms); unknown |
+
+**`apps/server/src/speech/SpeechModelStore.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| fetches a file from its own URL and keeps a repository subfolder out of the store | F 3.16 | F 5.81 | Assertion; unknown |
+
+**`apps/server/src/storageCleanup.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| deleted thread worktrees removes a deleted No project thread's scratch folder | F 8.23 | F 8.42 | Assertion; unknown |
+| finishes deleting a task folder after edits in the outer checkout are reverted | F 16.43 | F 17.01 | TaskFolderError; unknown |
+| keeps a merged task folder whose checkout has files inside another repository's gitlink | F 17.67 | F 17.68 | TaskFolderError; unknown |
+| keeps a merged task folder whose tracke… | F 14.05 | F 13.32 | TaskFolderError; unknown |
+| keeps a worktree holding an ignored nested bare | F 9.12 | F 8.64 | Assertion; unknown |
+| keeps a worktree holding an ignored nested repository | F 14.63 | F 13.76 | Assertion; unknown |
+| keeps a worktree holding an ignored nested uppercase | F 12.31 | F 12.49 | Assertion; unknown |
+| keeps nested submodule files protected by the current keep rule | F 27.54 | F 21.10 | Assertion; unknown |
+| keeps unpushed submodule history after checkout and deinitialization | F 47.33 | F 54.03 | Assertion; unknown |
+| orphan worktree reports on a git worktree's dev home, a custom worktrees folder ends kept | F 7.57 | F 7.47 | Assertion; unknown |
+| orphan worktree reports on an installed home, a custom worktrees folder ends removed | F 7.80 | F 8.09 | Assertion; unknown |
+| orphan worktree reports reports a linked orphan's size without removing its files (annexed) | F 6.73 | F 6.84 | Symlink denied |
+| orphan worktree reports reports a linked orphan's size without removing its files (direct) | F 6.78 | F 7.17 | Symlink denied |
+| orphan worktree reports reports a linked orphan's size without removing its files (nested) | F 6.84 | F 6.53 | Symlink denied |
+| orphan worktree reports uses the worktree-path index and tolerates malformed payloads | F 6.00 | F 6.55 | Assertion; unknown |
+| removes a merged task folder whose outer repository records a tracked folder as a gitlink | F 15.64 | F 14.95 | TaskFolderError; unknown |
+| removes a task folder detached at the h… | F 14.18 | F 13.52 | TaskFolderError; unknown |
+| removes a task folder whose thread's pu… | F 12.82 | F 12.43 | TaskFolderError; unknown |
+| removes a task folder's clean worktrees and keeps the one with uncommitted work | F 14.15 | F 14.30 | TaskFolderError; unknown |
+| removes clean submodules recursively, including deinitialized repositories | F 90.52 | F 90.92 | Assertion; unknown |
+| storage cleanup reports and local file policies applies "any-local-files" | F 8.18 | F 7.62 | Assertion; unknown |
+| storage cleanup reports and local file policies automatically removes an eligible archived thread checkout | F 5.88 | F 5.41 | Assertion; unknown |
+| storage cleanup reports and local file policies does not measure a worktree kept for an open provider session | F 6.04 | F 6.61 | Assertion; unknown |
+| storage cleanup reports and local file policies keeps a thread's worktree folder that lost its .git link | F 4.69 | F 4.57 | Assertion; unknown |
+| storage cleanup reports and local file policies keeps a worktree protected by a missing project root (before-check, symlinked parent spelling) | F 5.16 | F 5.61 | Symlink denied |
+| storage cleanup reports and local file policies keeps a worktree protected by a missing project root (while-measuring, symlinked parent spelling) | F 5.02 | F 5.12 | Symlink denied |
+| storage cleanup reports and local file policies keeps an idle No project thread's scratch folder with a Git repository in a subfolder | F 4.96 | F 4.87 | Assertion; unknown |
+| storage cleanup reports and local file policies keeps an idle No project thread's scratch folder with a scheduled task | F 4.65 | F 4.88 | Assertion; unknown |
+| storage cleanup reports and local file policies keeps an idle No project thread's scratch folder with files under the default keep rule | F 4.80 | F 4.69 | Assertion; unknown |
+| storage cleanup reports and local file policies removes an eligible worktree whose ignored files take over 30 seconds to walk | F 123.28 | F 124.42 | Timeout (120000 ms); unknown |
+| storage cleanup reports and local file policies removes an idle No project thread's scratch folder past the retention | F 5.53 | F 5.89 | Assertion; unknown |
+| storage cleanup reports and local file policies rotated logs behind a symlinked home are removed | F 6.96 | F 6.59 | Symlink denied |
+| storage cleanup reports and local file policies rotated logs behind a symlinked logs folder are kept | F 16.96 | F 13.60 | Symlink denied |
+
+**`apps/server/src/telemetry/AnalyticsService.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| AnalyticsService test flush drains all buffered events across multiple batches | F 6.50 | F 6.85 | Assertion; unknown |
+| AnalyticsService test sends an anonymous event under its own id and without the install id | F 6.73 | F 9.58 | Assertion; unknown |
+| AnalyticsService test sends nothing when a managed policy turns telemetry off, despite the environment | F 11.29 | F 6.92 | Assertion; unknown |
+
+**`apps/server/src/textGeneration/CodexTextGeneration.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| CodexTextGeneration passes Codex a canonical output path when the temp directory is a symlink | F 2.96 | F 3.98 | Symlink denied |
+
+**`apps/server/src/usage/UsageService.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| UsageService answers cold provisional reads from the persisted summary snapshot, omits secrets from its cache key, and invalidates it when rates change | F 14.32 | F 16.47 | Assertion; unknown |
+
+**`apps/server/src/vcs/GitVcsDriver.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| checkpoint bulk staging cleans operation-owned packs after interrupt and can retry | F 24.62 | F 24.63 | PlatformError; unknown |
+| checkpoint bulk staging cleans operation-owned packs after success and can retry | F 17.67 | F 20.00 | PlatformError; unknown |
+| checkpoint bulk staging cleans operation-owned packs after timeout and can retry | F 25.06 | F 25.49 | PlatformError; unknown |
+| restores empty checkpoints without changing paths outside the workspace | F 22.82 | F 22.65 | VcsProcessExitError; unknown |
+
+**`apps/server/src/vcs/GitVcsDriverCore.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| GitVcsDriver core integration repository status counts many untracked files exactly while collapsing their directory in status | F 132.70 | F 133.35 | Timeout (120000 ms); unknown |
+
+**`apps/server/src/watchDirectoryReplacements.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| reports a parent rename event for a replacement: true | F 1.14 | F 1.24 | PlatformError; unknown |
+| reports a parent rename event for a same-mode chmod: false | F 1.15 | F 1.24 | Assertion; unknown |
+
+**`apps/server/src/workflows/WorkflowRuntime.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| a load that cannot find a helper counts it among the files it imports | F 6.75 | F 7.59 | Assertion; unknown |
+| every file in the folder defines workflows, and a saved file is verified before it runs | F 126.95 | F 128.10 | Timeout (120000 ms); unknown |
+
+**`apps/server/src/workflows/Workflows.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| one run moving sends a watcher an update about that run, not the whole list | F 129.51 | F 129.82 | Timeout (120000 ms); unknown |
+
+**`apps/server/src/workspace/TaskFolders.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| adds a repository to an existing task folder on the thread's branch | F 4.09 | F 4.33 | Symlink denied |
+| adopts the checkouts a project's own layout command makes, and runs its teardown | F 5.29 | F 5.40 | TaskFolderError; unknown |
+| keeps a checkout that gained work while its folder's remove command waited its turn | F 4.33 | F 5.05 | TaskFolderError; unknown |
+| keeps a repository git will not remove and removes the rest | F 4.42 | F 4.36 | Symlink denied |
+| keeps a worktree while another project's folder lies inside it | F 3.83 | F 4.52 | Symlink denied |
+| lays a plain wrapper out as links around its repositories' worktrees | F 12.13 | F 13.18 | Symlink denied |
+| leaves a layout command unrun when its approval is withdrawn while it waits its turn | F 3.51 | F 3.89 | TaskFolderError; unknown |
+| leaves a project's layout commands out for a request that may not run them | F 4.03 | F 4.67 | TaskFolderError; unknown |
+| removes and restores a thread folder without layout commands nobody approved | F 3.47 | F 4.03 | TaskFolderError; unknown |
+| removes what a failed layout command checked out, and refuses a checkout it cannot own | F 5.45 | F 5.60 | Assertion; unknown |
+| removes what it created when one repository fails | F 3.95 | F 4.50 | Assertion; unknown |
+| runs a project's layout command only once its exact text is approved | F 3.87 | F 4.02 | TaskFolderError; unknown |
+| runs the layout command of a project that tracks no other repository, linked worktree=false | F 3.86 | F 4.17 | TaskFolderError; unknown |
+
+**`apps/server/src/workspace/WorkspaceFolders.test.ts`**
+
+| Case | Base | Head | Observation |
+| --- | --- | --- | --- |
+| WorkspaceFolders finds the repositories inside a project folder from disk each time | F 1.60 | F 1.84 | Symlink denied |
+| WorkspaceFolders gives a task folder thread its worktrees, never the checkouts they came from | F 1.64 | F 1.82 | Symlink denied |
+| WorkspaceFolders reports each tracked folder's state and grants a thread the ones outside | F 1.76 | F 1.89 | Symlink denied |
+| WorkspaceFolders scans child repositories and the folders a code-workspace file lists | F 2.02 | F 2.18 | Symlink denied |
 
 ## Questions
 
@@ -140,3 +772,35 @@ At fork `06782639ed`, `package.json:78` pins pnpm 12.26.0; `packages/orchestrati
 
 - A pre-seeded store under `D:\fork-build\b5` or a permitted local dependency archive would allow a frozen offline install. No seed location is named.
 - The earlier offline install in `packages/orchestration-bridge/HANDIN.md:307` used `D:\orch-dev\pnpm-store`. P11 and `b5-design/BRIEF.md:30–31,40` exclude that store and connections to other machines, including a registry fetch. No install or suite was run.
+
+## Git evidence
+
+Implementation snapshot on `o-fork-b5` before this evidence-only commit: `65e2ffb7d123747167e753a5027b8d26a86ff6eb`. `git status --porcelain --untracked-files=all` produced no output; `git diff --check 06782639ed...HEAD` exited 0. `git diff --stat 06782639ed...HEAD`:
+
+```text
+ .../Adapters/ClaudeAdapterV2.test.ts               | 332 ++++++++++++---
+ .../orchestration-v2/Adapters/ClaudeAdapterV2.ts   | 302 +++++++++++---
+ .../Adapters/CodexAdapterV2.test.ts                | 459 +++++++++++++++++++++
+ .../Adapters/CodexAdapterV2.testkit.ts             | 167 ++++++++
+ .../orchestration-v2/Adapters/CodexAdapterV2.ts    | 368 +++++++++++++----
+ .../orchestration-v2/ContextHandoffService.test.ts |  51 ++-
+ .../src/orchestration-v2/ContextHandoffService.ts  |  63 ++-
+ .../ProviderSessionManager.test.ts                 |  15 +-
+ .../src/orchestration-v2/ProviderSessionManager.ts |  49 ++-
+ .../ProviderTurnControlService.test.ts             | 187 +++++----
+ .../orchestration-v2/ProviderTurnControlService.ts |  17 +-
+ .../ProviderTurnStartService.test.ts               |  23 ++
+ .../orchestration-v2/ProviderTurnStartService.ts   |  41 +-
+ .../testkit/ProviderReplayHarness.ts               |   5 +-
+ apps/server/src/provider/Drivers/Neon.test.ts      |   6 +
+ packages/orchestration-bridge/HANDIN-B5.md         | 142 +++++++
+ packages/orchestration-bridge/SEAMS.md             | 148 +++++++
+ packages/orchestration-bridge/src/roleHook.ts      | 168 ++++++++
+ packages/orchestration-bridge/src/roleLaunch.ts    | 380 +++++++++++++++++
+ packages/orchestration-bridge/src/rolePaths.ts     | 135 ++++++
+ packages/orchestration-bridge/src/servers.ts       |  14 +
+ packages/provider-core/src/server/handoffBudget.ts |   5 +-
+ 22 files changed, 2768 insertions(+), 309 deletions(-)
+```
+
+FORK-B5-DONE 65e2ffb7d123747167e753a5027b8d26a86ff6eb
