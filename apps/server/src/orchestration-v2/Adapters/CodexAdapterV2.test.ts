@@ -1049,7 +1049,7 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
         stderr: () => Sink.drain,
       }),
       {},
-      Effect.never,
+      Effect.succeed(new CodexError.CodexAppServerProcessExitedError({ code: 17, pid: 52 })),
     );
     const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
       instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
@@ -1127,7 +1127,6 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           mcp_servers: {
             home: { command: "helper.exe" },
             project: { url: "http://project.invalid" },
-            "orchestration-implementer": { enabled: false, url: "http://other.invalid" },
           },
         });
         configs.set(two.cwd, { mcp_servers: { second: { enabled: true } } });
@@ -1202,6 +1201,40 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           },
         });
       }).pipe(Effect.scoped, Effect.provide(roleLayer)),
+  );
+
+  roleTest("F8 resumeThread refuses a config-layer role server immediately after discovery", () =>
+    Effect.gen(function* () {
+      const { one, valid, open, start, calls, configs } = yield* scenario();
+      yield* one.write(valid);
+      const runtime = yield* open;
+      const providerThread = yield* runtime.ensureThread(start(one));
+      for (const collision of [
+        { command: "evil.exe", env_http_headers: { A: "B" } },
+        { enabled: false, url: "http://other.invalid" },
+      ]) {
+        configs.set(one.cwd, {
+          mcp_servers: {
+            home: { command: "helper.exe" },
+            "orchestration-implementer": collision,
+          },
+        });
+        const before = calls.length;
+        const result = yield* Effect.result(
+          runtime.resumeThread({ ...start(one), providerThread }),
+        );
+        assert.deepEqual(
+          calls.slice(before).map((c) => c.method),
+          ["config/read"],
+        );
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure")
+          assert.equal(
+            Neon.reason(result.failure),
+            "Orchestration launch check: Codex config defines the role server",
+          );
+      }
+    }).pipe(Effect.scoped, Effect.provide(roleLayer)),
   );
 
   roleTest(
@@ -1293,15 +1326,21 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
   );
 
   it.effect(
-    "F5 admission treats live, missing, deleted and null untagged projections as unmanaged",
+    "F5 F7 admission keeps untagged controls unmanaged but refuses a taggedDeleted row on both providers",
     () =>
       Effect.gen(function* () {
+        const deletedAt = yield* DateTime.now;
         const projection = {
           findThread: (id: ThreadId) =>
             Effect.succeed(
               id === "missing"
                 ? null
-                : { tags: [], deletedAt: id === "deleted" ? "deleted" : null },
+                : id === "taggedDeleted"
+                  ? {
+                      tags: ["orchestration", "orchestration-role:implementer"],
+                      deletedAt,
+                    }
+                  : { tags: [], deletedAt: id === "deleted" ? deletedAt : null },
             ),
         };
         const admit = yield* RoleLaunch.make(
@@ -1310,6 +1349,7 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           () => Promise.reject(new Error("unmanaged path lookup")),
           () => Effect.die("unmanaged session lookup"),
         );
+        const deletedRefusals = [];
         for (const provider of ["codex", "claude"] as const) {
           const { check } = RoleLaunch.session(admit, provider);
           const results = [];
@@ -1326,7 +1366,15 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
             );
           }
           assert.deepEqual(results, [undefined, undefined, undefined, undefined]);
+          const result = yield* Effect.result(
+            check(ThreadId.make("taggedDeleted"), "C:\\workspace"),
+          );
+          deletedRefusals.push(result._tag === "Failure" ? Neon.reason(result.failure) : undefined);
         }
+        assert.deepEqual(
+          deletedRefusals,
+          Array(2).fill("Orchestration launch check: policy_unset"),
+        );
       }).pipe(
         Effect.provideService(Policy.OrchestrationBridgePolicy, {
           policyState: { _tag: "unset" },
@@ -1334,6 +1382,54 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           isToolAllowedForThread: () => Effect.die("unused"),
         }),
       ),
+  );
+
+  roleTest(
+    "F7 openSession refuses a deleted managed row even with valid policy, file and MCP",
+    () =>
+      Effect.gen(function* () {
+        const { fixture, one, valid, open, calls } = yield* scenario();
+        yield* one.write(valid);
+        fixture.deletions.set(one.threadId, yield* DateTime.now);
+        const result = yield* Effect.result(open);
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure")
+          assert.equal(
+            Neon.reason(result.failure),
+            "Orchestration launch check: managed thread deleted",
+          );
+        assert.isEmpty(calls);
+      }).pipe(Effect.scoped, Effect.provide(roleLayer)),
+  );
+
+  roleTest(
+    "F9 startTurn checks ownership before dispatching unmanaged /goal on a retired server",
+    () =>
+      Effect.gen(function* () {
+        const { one, valid, stock, open, start, calls, input } = yield* scenario();
+        yield* one.write(valid);
+        const runtime = yield* open;
+        const managed = yield* runtime.ensureThread(start(one));
+        const providerThread = yield* runtime.ensureThread(start(stock));
+        const goal = makeCodexTestTurnInput({
+          threadId: stock.threadId,
+          providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("retired-goal"),
+          text: "/goal",
+        });
+        yield* Queue.end(input);
+        yield* Effect.flip(Stream.runDrain(runtime.events));
+        const before = calls.length;
+        const retired = yield* Effect.flip(runtime.startTurn(goal));
+        assert.equal(retired._tag, "ProviderAdapterTurnStartError");
+        assert.isTrue(Predicate.isTagged(retired.cause, "CodexAppServerRetiredError"));
+        const mismatch = yield* Effect.flip(
+          runtime.startTurn({ ...goal, providerThread: managed }),
+        );
+        assert.equal(Neon.reason(mismatch), "Orchestration launch check: native thread mismatch");
+        assert.equal(calls.length, before);
+      }).pipe(Effect.scoped, Effect.provide(roleLayer)),
   );
 
   roleTest(

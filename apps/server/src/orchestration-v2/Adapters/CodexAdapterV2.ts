@@ -2671,11 +2671,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (servers === undefined) return { config, names: [] };
           if (servers === null || typeof servers !== "object" || Array.isArray(servers))
             return yield* RoleLaunch.failure("Codex config has an unreadable MCP table");
+          if (Object.hasOwn(servers, launch.server.name))
+            return yield* RoleLaunch.failure("Codex config defines the role server");
           const names: string[] = [];
           for (const [name, server] of Object.entries(servers)) {
             if (!name || server === null || typeof server !== "object" || Array.isArray(server))
               return yield* RoleLaunch.failure("Codex config has an unreadable MCP entry");
-            if (name !== launch.server.name) names.push(name);
+            names.push(name);
           }
           return { config, names };
         });
@@ -9760,13 +9762,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...RoleLaunch.beforePrompt(cause),
                 cause,
               });
-            const launch = yield* rejectIfRetired.pipe(
-              Effect.andThen(checkTurn(turnInput)),
-              Effect.mapError(startError),
-            );
+            const launch = yield* checkTurn(turnInput).pipe(Effect.mapError(startError));
             if (goalCommand !== null && !launch)
               return yield* runGoalCommand(turnInput, goalCommand);
             return yield* Effect.gen(function* () {
+              yield* rejectIfRetired;
               const preflight = launch ? yield* readRoleConfig(launch) : undefined;
               const continuesRestartGoal =
                 nativeThreadId != null && (yield* continuesRestartLoad(turnInput, nativeThreadId));

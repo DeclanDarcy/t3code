@@ -282,7 +282,7 @@ export const make = Effect.fn("OrchestrationBridge.launches")(function* (
       const row = yield* store
         .findThread(id)
         .pipe(Effect.catchCause(() => Effect.fail(failure("thread lookup failed"))));
-      if (row && row.deletedAt === null) return row;
+      if (row && (row.deletedAt === null || managed(row))) return row;
     }
     if (state._tag === "missing") return yield* failure("policy_missing");
     if (state._tag === "invalid") return yield* failure("policy_invalid");
@@ -301,6 +301,7 @@ export const make = Effect.fn("OrchestrationBridge.launches")(function* (
     const decision = evaluateThreadToolPolicy(state, row.tags ?? []);
     if (decision.kind === "unmanaged") return undefined;
     if (decision.kind === "deny_all") return yield* failure(decision.reason);
+    if (row.deletedAt !== null) return yield* failure("managed thread deleted");
     if (
       state._tag !== "loaded" ||
       !roleSlug.test(decision.role) ||

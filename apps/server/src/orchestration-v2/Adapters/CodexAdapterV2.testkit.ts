@@ -15,6 +15,7 @@ import {
 import * as Policy from "@t3tools/orchestration-bridge/policy";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProjectionStore from "../ProjectionStore.ts";
+import type * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
@@ -49,10 +50,13 @@ export const roleFixture = Effect.fn("test.roleFixture")(function* (selection: M
   yield* fs.writeFileString(policyPath, policyText);
   const policyState = Policy.parsePolicyJson(policyText, policyPath, yield* sha(policyText));
   const tags = new Map<ThreadId, string[]>();
+  const deletions = new Map<ThreadId, DateTime.Utc>();
   const layer = Layer.mergeAll(
     Layer.succeed(ProjectionStore.ProjectionStoreV2, {
       findThread: (id: ThreadId) =>
-        Effect.succeed(tags.has(id) ? { tags: tags.get(id), deletedAt: null } : null),
+        Effect.succeed(
+          tags.has(id) ? { tags: tags.get(id), deletedAt: deletions.get(id) ?? null } : null,
+        ),
     } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
     Layer.succeed(Policy.OrchestrationBridgePolicy, {
       policyState,
@@ -163,7 +167,7 @@ export const roleFixture = Effect.fn("test.roleFixture")(function* (selection: M
       write: (obj: unknown) => fs.writeFileString(file, JSON.stringify(obj)),
     };
   });
-  return { launch, fs, path, instance, home, stateRoot, tags, layer, temp };
+  return { launch, fs, path, instance, home, stateRoot, tags, deletions, layer, temp };
 });
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
