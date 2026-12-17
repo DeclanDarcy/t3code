@@ -1,7 +1,7 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- lstat must distinguish a dangling link from a missing leaf.
-import * as fs from "node:fs/promises";
+import * as NodeFSP from "node:fs/promises";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Launch files always use Windows drive paths.
-import { win32 as path } from "node:path";
+import * as NodePath from "node:path";
 
 import { refuse } from "./neonFiles.ts";
 
@@ -24,8 +24,13 @@ export function windowsNames(kernel: Kernel) {
 
 type Same = ReturnType<typeof windowsNames>;
 export function validGlob(pattern: string) {
-  return !/[\\:?\[\]{}\x00]/.test(pattern) && pattern.split("/").every(
-    (part) => part && part !== "." && part !== ".." && (part === "**" || !part.includes("**")),
+  return (
+    !/[\\:?[\]{}\x00]/.test(pattern) &&
+    pattern
+      .split("/")
+      .every(
+        (part) => part && part !== "." && part !== ".." && (part === "**" || !part.includes("**")),
+      )
   );
 }
 const device = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$/i;
@@ -40,8 +45,12 @@ export function lexical(raw: string, cwd?: string) {
   if (!rest) return base;
   for (const part of rest.replace(/\\$/, "").split("\\")) {
     if (part === ".") continue;
-    if (!part || /[. ]$|[:*?"<>|\x00-\x1f]|~[0-9]/.test(part) ||
-        device.test(part.split(".", 1)[0]!.replace(/ +$/, ""))) refuse("invalid path component");
+    if (
+      !part ||
+      /[. ]$|[:*?"<>|\x00-\x1f]|~[0-9]/.test(part) ||
+      device.test(part.split(".", 1)[0]!.replace(/ +$/, ""))
+    )
+      refuse("invalid path component");
     base += (base.endsWith("\\") ? "" : "\\") + part;
   }
   return base;
@@ -51,13 +60,16 @@ export async function noLinks(file: string, directory: boolean, allowMissingLeaf
   let current = file.slice(0, 3);
   const components = file.slice(3).split("\\");
   for (const [index, part] of components.entries()) {
-    current = path.join(current, part);
+    current = NodePath.win32.join(current, part);
     const last = index === components.length - 1;
-    const stat = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
+    const stat = await NodeFSP.lstat(current).catch((error: NodeJS.ErrnoException) => {
       if (!last || !allowMissingLeaf || error.code !== "ENOENT") throw error;
     });
-    if (stat && (stat.isSymbolicLink() ||
-      (last && !directory ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory()))) {
+    if (
+      stat &&
+      (stat.isSymbolicLink() ||
+        (last && !directory ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory()))
+    ) {
       refuse("unsafe launch or log path");
     }
   }
@@ -79,7 +91,8 @@ type Protection = {
 export function pathRules(same: Same, protectedList: Protection, additional: readonly string[]) {
   const fixed = [...protectedList.paths, ...additional].map((p) => lexical(p));
   const patterns = protectedList.patterns.map((p) => ({
-    ...p, under: p.under === null ? null : lexical(p.under),
+    ...p,
+    under: p.under === null ? null : lexical(p.under),
   }));
   function relative(target: string, root: string) {
     if (!same(target.slice(0, root.length), root)) return undefined;
@@ -88,20 +101,34 @@ export function pathRules(same: Same, protectedList: Protection, additional: rea
     return target[root.length] === "\\" ? target.slice(root.length + 1) : undefined;
   }
   function check(target: string, writeRoot = false) {
-    if (fixed.some((p) => relative(target,p) !== undefined ||
-      (writeRoot && relative(p,target) !== undefined))) refuse("protected path");
+    if (
+      fixed.some(
+        (p) =>
+          relative(target, p) !== undefined || (writeRoot && relative(p, target) !== undefined),
+      )
+    )
+      refuse("protected path");
     for (const rule of patterns) {
       const tail = rule.under === null ? target : relative(target, rule.under);
-      if (tail && tail.split("\\").some((part) =>
-        same(rule.match === "prefix" ? part.slice(0, rule.component.length) : part, rule.component)
-      )) refuse("protected path pattern");
+      if (
+        tail &&
+        tail
+          .split("\\")
+          .some((part) =>
+            same(
+              rule.match === "prefix" ? part.slice(0, rule.component.length) : part,
+              rule.component,
+            ),
+          )
+      )
+        refuse("protected path pattern");
     }
     return target;
   }
   async function directory(raw: string, writeRoot = false) {
     const p = check(lexical(raw), writeRoot);
-    const resolved = check(local(await fs.realpath(p)), writeRoot);
-    if (!(await fs.stat(resolved)).isDirectory()) refuse("directory required");
+    const resolved = check(local(await NodeFSP.realpath(p)), writeRoot);
+    if (!(await NodeFSP.stat(resolved)).isDirectory()) refuse("directory required");
     return resolved;
   }
   return { same, relative, check, directory };

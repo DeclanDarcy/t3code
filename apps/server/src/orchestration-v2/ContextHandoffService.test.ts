@@ -19,10 +19,20 @@ import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreThreadNotFoundError, ProjectionStoreV2 } from "./ProjectionStore.ts";
 
-const layerTest = ContextHandoffService.layerFromProjection.pipe(Layer.provide(Layer.merge(
-  IdAllocator.layer,Layer.mock(ProjectionStoreV2)({
-    getThread:(id)=>Effect.succeed({id,tags:id==="role"?["orchestration","orchestration-role:reviewer"]:[]} as unknown as OrchestrationV2AppThread),
-  }))));
+const layerTest = ContextHandoffService.layerFromProjection.pipe(
+  Layer.provide(
+    Layer.merge(
+      IdAllocator.layer,
+      Layer.mock(ProjectionStoreV2)({
+        getThread: (id) =>
+          Effect.succeed({
+            id,
+            tags: id === "role" ? ["orchestration", "orchestration-role:reviewer"] : [],
+          } as unknown as OrchestrationV2AppThread),
+      }),
+    ),
+  ),
+);
 
 function importedItem(
   input:
@@ -130,24 +140,39 @@ it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
 
 it.layer(layerTest)("ContextHandoffService token cap", (it) => {
   it.effect("B5 prepareProviderHandoff renders the same source for the destination role", () =>
-    Effect.gen(function*(){
-      const service=yield* ContextHandoffService.ContextHandoffServiceV2;
-      const source=importedItem({role:"user",id:"1",text:"packet",ordinal:1});
-      if(source.type!=="user_message") return assert.fail();
-      for(const target of ["role","stock"]){
-        const handoff=yield* service.prepareProviderHandoff({
-          threadId:ThreadId.make(target),sourceThreadId:source.threadId,targetRunId:RunId.make("handoff"),
-          transferId:null,fromProviderThreadIds:[],toProviderThreadId:ProviderThreadId.make("target"),
-          fromProviderInstanceId:ProviderInstanceId.make("codex"),toProviderInstanceId:ProviderInstanceId.make("claude"),
-          coveredRunOrdinals:{from:1,to:1},createdAt:yield* DateTime.now,strategy:"full_thread_summary",
-          items:[{...source,createdBy:"agent",creationSource:"mcp",senderThreadId:ThreadId.make("sender")}],
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const source = importedItem({ role: "user", id: "1", text: "packet", ordinal: 1 });
+      if (source.type !== "user_message") return assert.fail();
+      for (const target of ["role", "stock"]) {
+        const handoff = yield* service.prepareProviderHandoff({
+          threadId: ThreadId.make(target),
+          sourceThreadId: source.threadId,
+          targetRunId: RunId.make("handoff"),
+          transferId: null,
+          fromProviderThreadIds: [],
+          toProviderThreadId: ProviderThreadId.make("target"),
+          fromProviderInstanceId: ProviderInstanceId.make("codex"),
+          toProviderInstanceId: ProviderInstanceId.make("claude"),
+          coveredRunOrdinals: { from: 1, to: 1 },
+          createdAt: yield* DateTime.now,
+          strategy: "full_thread_summary",
+          items: [
+            {
+              ...source,
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: ThreadId.make("sender"),
+            },
+          ],
         });
-        const message=handoff.history?.messages[0];
-        assert.equal(message?.threadId,source.threadId);
-        if(target==="role") assert.equal(message?.text,"packet");
-        else assert.include(message?.text??"","[T3 Code:");
+        const message = handoff.history?.messages[0];
+        assert.equal(message?.threadId, source.threadId);
+        if (target === "role") assert.equal(message?.text, "packet");
+        else assert.include(message?.text ?? "", "[T3 Code:");
       }
-    }));
+    }),
+  );
   it.effect("retains a long reply within the configured token cap", () =>
     Effect.gen(function* () {
       const service = yield* ContextHandoffService.ContextHandoffServiceV2;

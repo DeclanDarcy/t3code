@@ -106,10 +106,12 @@ export function filterOrchestrationMcpServers<T extends { readonly name: string 
 }
 
 // orchestration-bridge seam
-export function roleServers<T extends {readonly name:string}>(
-  entitled:readonly T[],thread:ThreadServerEntitlementSubject,driver:string | undefined,
+export function roleServers<T extends { readonly name: string }>(
+  entitled: readonly T[],
+  thread: ThreadServerEntitlementSubject,
+  driver: string | undefined,
 ) {
   if ((driver !== "codex" && driver !== "claudeAgent") || !thread.tags?.includes(ORCHESTRATION_TAG))
     return undefined;
-  return entitled.filter(server=>server.name.startsWith(ORCHESTRATION_MCP_SERVER_PREFIX));
+  return entitled.filter((server) => server.name.startsWith(ORCHESTRATION_MCP_SERVER_PREFIX));
 }

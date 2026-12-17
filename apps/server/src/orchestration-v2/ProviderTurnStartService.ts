@@ -955,22 +955,30 @@ export const layer: Layer.Layer<
         settleStartFailure,
       );
       if (!forkCheck) return;
-// orchestration-bridge seam
-if (providerThread.driver === "codex" || providerThread.driver === "claudeAgent") {
-  for (const transfer of projection.contextTransfers) {
-    if (transfer.type !== "fork" || transfer.targetThreadId !== run.threadId ||
-      (transfer.targetRunId !== run.id && sideChatHandoff?.transferId !== transfer.id &&
-      !handoffs.some((handoff) => handoff.transferId === transfer.id))) continue;
-    const checked = yield* Effect.result(RoleLaunch.checkForkSource(projectionStore,transfer.sourceThreadId));
-    if (checked._tag === "Failure") {
-      yield* settleStartFailure({
-        signal:"provider-thread-load-failure",title:"Provider turn failed to start",
-        error:checked.failure,
-      });
-      return;
-    }
-  }
-}
+      // orchestration-bridge seam
+      if (providerThread.driver === "codex" || providerThread.driver === "claudeAgent") {
+        for (const transfer of projection.contextTransfers) {
+          if (
+            transfer.type !== "fork" ||
+            transfer.targetThreadId !== run.threadId ||
+            (transfer.targetRunId !== run.id &&
+              sideChatHandoff?.transferId !== transfer.id &&
+              !handoffs.some((handoff) => handoff.transferId === transfer.id))
+          )
+            continue;
+          const checked = yield* Effect.result(
+            RoleLaunch.checkForkSource(projectionStore, transfer.sourceThreadId),
+          );
+          if (checked._tag === "Failure") {
+            yield* settleStartFailure({
+              signal: "provider-thread-load-failure",
+              title: "Provider turn failed to start",
+              error: checked.failure,
+            });
+            return;
+          }
+        }
+      }
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS
@@ -1505,9 +1513,14 @@ if (providerThread.driver === "codex" || providerThread.driver === "claudeAgent"
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-// orchestration-bridge seam
-const projectedText=projectComposerContextForProvider({text:providerMessage.text,records:providerMessage.context?.records??[]});
-const messageText=RoleLaunch.managed(projection.thread)?projectedText:withMessageSenderNote(providerMessage,projectedText);
+      // orchestration-bridge seam
+      const projectedText = projectComposerContextForProvider({
+        text: providerMessage.text,
+        records: providerMessage.context?.records ?? [],
+      });
+      const messageText = RoleLaunch.managed(projection.thread)
+        ? projectedText
+        : withMessageSenderNote(providerMessage, projectedText);
       const slashCommand = isSlashCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||

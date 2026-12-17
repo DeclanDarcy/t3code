@@ -140,103 +140,103 @@ Base: `06782639ed`. Current lines point to the marker.
 - B5.3 — :1034 (base :1029) Never merge runtime overrides or extra roots into role turns.
 - B5.4 — :1091 (base :1085) No T3 turn append for roles.
 - B5.5 — :1839 (base :1832) Pass activation and load kind to the thread encoder.
-- B5.6 — :1849 (base :1839) Expose role sandbox and approval policy on thread RPCs.
-- B5.7 — :1858 (base :1843) Apply role-only server, instructions, switches, mode and roots.
-- B5.8 — :2389 (base :2353) Capture the same admission service on managed and existing Codex.
-- B5.9 — :2423 (base :2384) Check before client open and bind each app thread independently.
-- B5.10 — :2589 (base :2544) Disable all discovered skills in the role config.
-- B5.11 — :2909 (base :2853) Resolve inbound requests by native thread, not shared process.
-- B5.12 — :4344 (base :4272) Never incidentally resume a child for a multi-agent-disabled role.
-- B5.13 — :4552 (base :4484) Identify role text without changing restart messages.
-- B5.14 — :4557 (base :4488) Leave role packet text unchanged.
-- B5.15 — :6822 (base :6747) Suppress async questions.
-- B5.16 — :6925 (base :6848) Deny the native approval before interactive or automatic handling.
-- B5.17 — :7010 (base :6931) Deny the native approval before interactive or automatic handling.
-- B5.18 — :7085 (base :7004) Deny the native approval before interactive or automatic handling.
-- B5.19 — :7149 (base :7066) Deny the native approval before interactive or automatic handling.
-- B5.20 — :7258 (base :7173) Deny the native approval before interactive or automatic handling.
-- B5.21 — :7334 (base :7247) Deny the native approval before interactive or automatic handling.
-- B5.22 — :7405 (base :7316) Answer each native question ID without UI.
-- B5.23 — :8734 (base :8642) Recheck internal and capacity-retry turns.
-- B5.24 — :8768 (base :8674) Constrain internal MCP-triggered reload.
-- B5.25 — :8778 (base :8682) Apply checked permissions to each native turn.
-- B5.26 — :9172 (base :9074) Recheck before even the first incidental request.
-- B5.27 — :9178 (base :9079) Disable skills for on-demand loads.
-- B5.28 — :9181 (base :9080) Use checked on-demand config.
-- B5.29 — :9186 (base :9084) Constrain MCP on-demand load.
-- B5.30 — :9197 (base :9093) Finish the incidental admission scope.
-- B5.31 — :9300 (base :9195) Expose the guard for live manager paths.
-- B5.32 — :9361 (base :9254) Guard ensure before initialization and config discovery.
-- B5.33 — :9372 (base :9267) Apply checked start permissions.
-- B5.34 — :9420 (base :9313) Admit the actual resume target.
-- B5.35 — :9428 (base :9318) Constrain explicit loads.
-- B5.36 — :9447 (base :9335) Prevent restart defaults overriding the load sandbox.
-- B5.37 — :9525 (base :9412) Check compaction turn.
-- B5.38 — :9558 (base :9443) Check before injecting history.
-- B5.39 — :9609 (base :9492) Check before goal, rename or other requests.
-- B5.40 — :9662 (base :9542) Keep undelivered handoffs on local admission failure.
-- B5.41 — :9671 (base :9549) Check live steering.
-- B5.42 — :9701 (base :9577) Omit T3 context on role steer.
-- B5.43 — :10495 (base :10370) Check snapshot reads.
-- B5.44 — :10531 (base :10404) Admit rollback before inspecting native history.
-- B5.45 — :10676 (base :10547) Constrain rollback reload.
-- B5.46 — :10723 (base :10592) Admit the fork target, disallow role to stock.
-- B5.47 — :10733 (base :10600) Use only the target file for a native fork.
-- B5.48 — :10774 (base :10639) Route fork approval traffic by new native ID.
+- B5.6 — :1851 (base :1839) Expose role sandbox and approval policy on thread RPCs.
+- B5.7 — :1860 (base :1843) Apply role-only server, instructions, switches, mode and roots.
+- B5.8 — :2408 (base :2353) Capture the same admission service on managed and existing Codex.
+- B5.9 — :2446 (base :2384) Check before client open and bind each app thread independently.
+- B5.10 — :2612 (base :2544) Disable all discovered skills in the role config.
+- B5.11 — :2946 (base :2853) Resolve inbound requests by native thread, not shared process.
+- B5.12 — :4389 (base :4272) Never incidentally resume a child for a multi-agent-disabled role.
+- B5.13 — :4597 (base :4484) Identify role text without changing restart messages.
+- B5.14 — :4602 (base :4488) Leave role packet text unchanged.
+- B5.15 — :6870 (base :6747) Suppress async questions.
+- B5.16 — :6973 (base :6848) Deny the native approval before interactive or automatic handling.
+- B5.17 — :7058 (base :6931) Deny the native approval before interactive or automatic handling.
+- B5.18 — :7133 (base :7004) Deny the native approval before interactive or automatic handling.
+- B5.19 — :7197 (base :7066) Deny the native approval before interactive or automatic handling.
+- B5.20 — :7306 (base :7173) Deny the native approval before interactive or automatic handling.
+- B5.21 — :7382 (base :7247) Deny the native approval before interactive or automatic handling.
+- B5.22 — :7453 (base :7316) Answer each native question ID without UI.
+- B5.23 — :8790 (base :8642) Recheck internal and capacity-retry turns.
+- B5.24 — :8824 (base :8674) Constrain internal MCP-triggered reload.
+- B5.25 — :8835 (base :8682) Apply checked permissions to each native turn.
+- B5.26 — :9229 (base :9074) Recheck before even the first incidental request.
+- B5.27 — :9237 (base :9079) Disable skills for on-demand loads.
+- B5.28 — :9240 (base :9080) Use checked on-demand config.
+- B5.29 — :9245 (base :9084) Constrain MCP on-demand load.
+- B5.30 — :9257 (base :9093) Finish the incidental admission scope.
+- B5.31 — :9362 (base :9195) Expose the guard for live manager paths.
+- B5.32 — :9422 (base :9254) Guard ensure before initialization and config discovery.
+- B5.33 — :9435 (base :9267) Apply checked start permissions.
+- B5.34 — :9486 (base :9313) Admit the actual resume target.
+- B5.35 — :9495 (base :9318) Constrain explicit loads.
+- B5.36 — :9515 (base :9335) Prevent restart defaults overriding the load sandbox.
+- B5.37 — :9594 (base :9412) Check compaction turn.
+- B5.38 — :9627 (base :9443) Check before injecting history.
+- B5.39 — :9678 (base :9492) Check before goal, rename or other requests.
+- B5.40 — :9732 (base :9542) Keep undelivered handoffs on local admission failure.
+- B5.41 — :9741 (base :9549) Check live steering.
+- B5.42 — :9771 (base :9577) Omit T3 context on role steer.
+- B5.43 — :10565 (base :10370) Check snapshot reads.
+- B5.44 — :10601 (base :10404) Admit rollback before inspecting native history.
+- B5.45 — :10746 (base :10547) Constrain rollback reload.
+- B5.46 — :10794 (base :10592) Refuse tagged sources; validate Codex target before any request.
+- B5.47 — :10808 (base :10600) Use only the target file for a native fork.
+- B5.48 — :10849 (base :10639) Route fork approval traffic by new native ID.
 
 ### `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`
 
 - B5.49 — :1 (base :1) Bind role launch and projection.
 - B5.50 — :2038 (base :2035) Keep role MCP timeouts out of retry.
-- B5.51 — :2070 (base :2066) Refuse failed registration before sending a prompt.
-- B5.52 — :2720 (base :2714) Accept a checked role session.
-- B5.53 — :2757 (base :2749) Build closed role options, exact prompt, mandatory hook and sole MCP.
-- B5.54 — :6093 (base :6058) Bind a live SDK process to its role thread.
-- B5.55 — :6619 (base :6582) Use the instance above userdata/attachments for path protection.
-- B5.56 — :6873 (base :6832) Admit before opening Claude.
-- B5.57 — :6952 (base :6907) Do not resolve local permission defaults for roles.
-- B5.58 — :14911 (base :14864) No local catalog routing for role continuations.
-- B5.59 — :14973 (base :14925) Revalidate before selecting or reusing the live process.
-- B5.60 — :14995 (base :14945) Exclude T3 defaults from live role identity.
-- B5.61 — :15017 (base :14964) Do not transfer live role settings across app threads.
-- B5.62 — :15090 (base :15034) Skip launch-argument settings.
-- B5.63 — :15100 (base :15043) Skip local route overrides.
-- B5.64 — :15153 (base :15095) Never fall back to interactive permission defaults.
-- B5.65 — :15181 (base :15122) Do not reread local routing on process replacement.
-- B5.66 — :15191 (base :15131) Suppress file appends and forced search.
-- B5.67 — :15246 (base :15185) Supply the admitted launch to the query builder.
-- B5.68 — :15357 (base :15294) Remember query ownership.
-- B5.69 — :15564 (base :15499) Recheck live, new and resumed turns.
-- B5.70 — :15658 (base :15590) Skip skill expansion for roles.
-- B5.71 — :15675 (base :15605) Do not change the role packet.
-- B5.72 — :15729 (base :15658) Skip background skill discovery.
-- B5.73 — :15739 (base :15667) Do not load local settings for compaction.
-- B5.74 — :16113 (base :16040) Keep undelivered handoffs on local admission failure.
-- B5.75 — :16279 (base :16204) Recheck steer.
-- B5.76 — :16303 (base :16226) Suppress steer skill expansion.
-- B5.77 — :16352 (base :16274) Preserve steer text.
-- B5.78 — :16548 (base :16469) Check cached manager paths.
-- B5.79 — :16620 (base :16539) Admit before allocating the native session.
-- B5.80 — :16654 (base :16571) Check before transcript resume.
-- B5.81 — :17142 (base :17058) Check rollback context.
-- B5.82 — :17232 (base :17146) Require a valid fork target before invoking the SDK.
+- B5.51 — :2075 (base :2066) Refuse failed registration before sending a prompt.
+- B5.52 — :2729 (base :2714) Accept a checked role session.
+- B5.53 — :2766 (base :2749) Build closed role options, exact prompt, mandatory hook and sole MCP.
+- B5.54 — :6135 (base :6058) Bind a live SDK process to its role thread.
+- B5.55 — :6661 (base :6582) Use the instance above userdata/attachments for path protection.
+- B5.56 — :6918 (base :6832) Admit before opening Claude.
+- B5.57 — :6997 (base :6907) Do not resolve local permission defaults for roles.
+- B5.58 — :14961 (base :14864) No local catalog routing for role continuations.
+- B5.59 — :15025 (base :14925) Revalidate before selecting or reusing the live process.
+- B5.60 — :15047 (base :14945) Exclude T3 defaults from live role identity.
+- B5.61 — :15077 (base :14964) Do not transfer live role settings across app threads.
+- B5.62 — :15153 (base :15034) Skip launch-argument settings.
+- B5.63 — :15165 (base :15043) Skip local route overrides.
+- B5.64 — :15220 (base :15095) Never fall back to interactive permission defaults.
+- B5.65 — :15248 (base :15122) Do not reread local routing on process replacement.
+- B5.66 — :15260 (base :15131) Suppress file appends and forced search.
+- B5.67 — :15317 (base :15185) Supply the admitted launch to the query builder.
+- B5.68 — :15428 (base :15294) Remember query ownership.
+- B5.69 — :15635 (base :15499) Recheck live, new and resumed turns.
+- B5.70 — :15730 (base :15590) Skip skill expansion for roles.
+- B5.71 — :15747 (base :15605) Do not change the role packet.
+- B5.72 — :15803 (base :15658) Skip background skill discovery.
+- B5.73 — :15815 (base :15667) Do not load local settings for compaction.
+- B5.74 — :16191 (base :16040) Keep undelivered handoffs on local admission failure.
+- B5.75 — :16357 (base :16204) Recheck steer.
+- B5.76 — :16381 (base :16226) Suppress steer skill expansion.
+- B5.77 — :16433 (base :16274) Preserve steer text.
+- B5.78 — :16631 (base :16469) Check cached manager paths.
+- B5.79 — :16703 (base :16539) Admit before allocating the native session.
+- B5.80 — :16737 (base :16571) Check before transcript resume.
+- B5.81 — :17230 (base :17058) Check rollback context.
+- B5.82 — :17320 (base :17146) Refuse tagged sources; validate Claude target before calling the SDK.
 
 ### `apps/server/src/orchestration-v2/ProviderSessionManager.ts`
 
 - B5.83 — :5 (base :5) Use adapter-bound live admission.
 - B5.84 — :578 (base :576) Take the actual provider driver.
 - B5.85 — :603 (base :600) Filter foreign registrations before expanding environment values.
-- B5.86 — :783 (base :778) Share the adapter lookup with capability collection.
-- B5.87 — :789 (base :782) Scope role filtering to Claude and Codex only.
-- B5.88 — :796 (base :788) Reuse the selected adapter.
-- B5.89 — :2904 (base :2896) Recheck cached loads even when resume is skipped.
-- B5.90 — :3560 (base :3548) Check live open on the actual thread.
+- B5.86 — :784 (base :778) Share the adapter lookup with capability collection.
+- B5.87 — :790 (base :782) Scope role filtering to Claude and Codex only.
+- B5.88 — :797 (base :788) Reuse the selected adapter.
+- B5.89 — :2907 (base :2896) Recheck cached loads even when resume is skipped.
+- B5.90 — :3573 (base :3548) Check live open on the actual thread.
 
 ### `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`
 
 - B5.91 — :3 (base :3) Identify managed targets at the run boundary.
-- B5.92 — :958 (base :956) Refuse native and portable role-to-stock forks before opening a session.
-- B5.93 — :1508 (base :1490) Omit sender note for a managed destination.
+- B5.92 — :958 (base :956) Refuse tagged sources on native and portable forks before opening Claude or Codex.
+- B5.93 — :1516 (base :1490) Omit sender note for a managed destination.
 
 ### `packages/orchestration-bridge/src/servers.ts`
 
@@ -247,13 +247,13 @@ Base: `06782639ed`. Current lines point to the marker.
 
 - B5.96 — :1 (base :1) Use retained destination projection.
 - B5.97 — :379 (base :376) Resolve destination tags once per handoff.
-- B5.98 — :421 (base :408) Check legacy import destination.
-- B5.99 — :425 (base :410) Render legacy import for its destination.
-- B5.100 — :494 (base :478) Check fork delta destination.
-- B5.101 — :498 (base :480) Render fork delta for its destination.
-- B5.102 — :573 (base :554) Check portable and recovery history destination.
-- B5.103 — :578 (base :557) Render portable and recovery history for its destination.
-- B5.104 — :667 (base :645) Share the projection layer with orchestration.
+- B5.98 — :433 (base :408) Check legacy import destination.
+- B5.99 — :442 (base :410) Render legacy import for its destination.
+- B5.100 — :511 (base :478) Check fork delta destination.
+- B5.101 — :520 (base :480) Render fork delta for its destination.
+- B5.102 — :595 (base :554) Check portable and recovery history destination.
+- B5.103 — :605 (base :557) Render portable and recovery history for its destination.
+- B5.104 — :694 (base :645) Share the projection layer with orchestration.
 
 ### `packages/provider-core/src/server/handoffBudget.ts`
 
@@ -264,9 +264,9 @@ Base: `06782639ed`. Current lines point to the marker.
 
 - B5.107 — :1 (base :1) Read managed destination status.
 - B5.108 — :453 (base :451) Select the steer destination, not the sender.
-- B5.109 — :472 (base :467) Omit the sender note only for roles.
+- B5.109 — :475 (base :467) Omit the sender note only for roles.
 
 ### Earlier marker moves (base → current)
 
-- `apps/server/src/orchestration-v2/ProviderSessionManager.ts`: 516 → 518, 530 → 532, 586 → 589, 625 → 630, 632 → 637.
-- `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`: 438 → 440, 947 → 949, 1314 → 1332, 1473 → 1491, 1987 → 2001, 2004 → 2018, 2348 → 2362, 2884 → 2898.
+- `apps/server/src/orchestration-v2/ProviderSessionManager.ts`: 516 → 518, 530 → 532, 586 → 589, 625 → 631, 632 → 638.
+- `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`: 438 → 440, 947 → 949, 1314 → 1340, 1473 → 1499, 1987 → 2014, 2004 → 2031, 2348 → 2375, 2884 → 2911.

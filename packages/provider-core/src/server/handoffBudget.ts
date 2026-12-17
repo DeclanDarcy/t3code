@@ -152,14 +152,14 @@ export function limitCommandOutput(item: OrchestrationV2TurnItem): Orchestration
 
 export function historicalMessage(
   item: OrchestrationV2TurnItem,
-// orchestration-bridge seam
-managedDestination = false,
+  // orchestration-bridge seam
+  managedDestination = false,
 ): OrchestrationV2HistoricalMessage | null {
   let text: string;
   switch (item.type) {
     case "user_message":
-// orchestration-bridge seam
-text=managedDestination?item.text:withMessageSenderNote(item,item.text);
+      // orchestration-bridge seam
+      text = managedDestination ? item.text : withMessageSenderNote(item, item.text);
       break;
     case "assistant_message":
       text = item.text;
