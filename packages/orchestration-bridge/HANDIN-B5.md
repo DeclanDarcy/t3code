@@ -1,5 +1,7 @@
 # Fork B5
 
+The original hand-in below describes `65e2ffb7d1`. [Fix round 1](#fix-round-1) records the subsequent fixes, current seam count and reruns.
+
 Base verified: `o-fork-b5` at `06782639edf63f61b5bb1552d7a78918545689e8`.
 
 ## Candidate for P-1/P-2
@@ -68,7 +70,8 @@ The Windows adapter cases share `Adapters/CodexAdapterV2.testkit.ts:24`. They ca
 Base `06782639edf63f61b5bb1552d7a78918545689e8`; implementation `65e2ffb7d123747167e753a5027b8d26a86ff6eb` on `o-fork-b5`. Windows, Node 26.14.0, pnpm 12.26.0, Vitest 5.1.2. The checkout and pinned base archive were installed with `--offline --frozen-lockfile --ignore-scripts --store-dir D:\fork-build\b5\pnpm-store` after SEEDED, exit 0 (535.30 s checkout; 1,170.11 s D: archive; 325.51 s C: archive). No registry fetch, provider, replay recording, live instance or OPO probe. Separate synthetic profile, home and temp directories; tests used the repository's testkits.
 
 - `vp run --no-cache lint packages/orchestration-bridge packages/provider-core apps/server`: 1,793 files, zero errors, ten warnings outside changed files, 2.9 s, exit 0. The three package typechecks (`vp run --no-cache --filter <package> typecheck`) passed: bridge 0.98 s, provider-core 2.40 s, server 8.05 s, each exit 0. Server includes the four replay recorders. Informational Effect suggestions were not errors.
-- The six-file targeted rerun (start, steer, history, Claude, Codex, TF8 including reverse controls) passed 15 tests, 726 filtered, 33.92 s, exit 0 after the explicit resume tests. This predates replacement of E7. After the owner decision the updated E1/E6/E7 native case passed alone (3.83 s, exit 0); bridge passed 18/18 (5.03 s), Codex adapter 211/211 (81.30 s), Codex replay 28/28 (183.06 s), each exit 0. The unmodified Codex adapter suite at base passed 210/210 (44.30 s file time); Claude 338 passed/2 failed at base (23.21 s) and 341/2 at head (27.19 s). All 117 Neon tests passed at base (304.26 s file time) and head (295.98 s).
+- The earlier six-file targeted rerun passed 15 tests (726 filtered, 33.92 s, exit 0). After replacement of E7 the native case passed alone (3.83 s); bridge 18/18 (5.03 s), Codex adapter 211/211 (81.30 s standalone wall, **not a base comparison**) and Codex replay 28/28 (183.06 s) all exited 0. The same six-worker batch's file times were 44.30 s base / 52.13 s head for Codex (210/210 vs 211/211), 23.21 s / 27.19 s for Claude (338/2 vs 341/2) and 304.26 s / 295.98 s for Neon (117/117 each).
+- **RV11 correction.** The fresh Opus [review, RV11 and Q5](C:/kernritsu/cca-scratch/o-fork-b5-review/REVIEW.md:135) compared the original `06782639ed` and `ace5167d02` with warm-up then ABBA/BAAB, same single-worker runner, summing durations only for shared names. Codex median 33.28 → 33.90 s (+0.62 s, 1.9%; all four paired increases 0.56–3.40 s, within-run-series range 23–57 s); Claude 21.09 → 16.52 s. The review found no measurable product-path slowdown. The focused Codex ranges overlapped without the new test; a same-worker after-effect was inferred, not isolated. These are the reviewer's observations at the original revisions, not new round-one measurements.
 - `ProviderSessionManager.test.ts:2758` originally required foreign servers even in a managed Codex session (G6–G9). That old assertion passed alone at base (5.48 s) and failed alone in the initial head run (3.30 s). E3 changes this expectation, not the gateway's upstream eligibility check. At `1d2e165cb8` the corrected test passed alone (6.98 s) and all 68 tests in that file passed (20.65 s), both exit 0. No production change to satisfy a stale test. The separate replay harness correction is recorded under the settled question below.
 - Provider-core's `src/server/instanceEnvironment.test.ts:134` expects forward slashes, but native Windows home expansion returns backslashes. Same failure alone at base (1.41 s) and head (1.16 s), one selected, exit 1 each; unchanged.
 - The full package runs used `vp test run --no-cache --fileParallelism --maxWorkers=6` with explicit tracked test paths. Each report's file list was compared against its manifest. The head run was rolling: groups before a subsequent change are **not** relabelled fresh. The manager correction and final E7 results above supersede their earlier affected runs; the other files' results stand. Results below are raw observations, not a claim that a single final all-green invocation occurred. Durations are elapsed seconds including process startup; P/F/S = passed/failed/skipped. File-level setup or collection errors are not additional failed assertions.
@@ -804,3 +807,74 @@ Implementation snapshot on `o-fork-b5` before this evidence-only commit: `65e2ff
 ```
 
 FORK-B5-DONE 65e2ffb7d123747167e753a5027b8d26a86ff6eb
+
+## Fix round 1
+
+Implementation `bde90e0b802eb4bc93dba576bf6af090b75f670b` on `o-fork-b5`, from the reviewed `ace5167d02`. F1–F6 addressed; all runs finished. No outstanding question. The owner's 2026-12-17 full-access E7 remains unchanged: Codex v1 `sandboxMode`, `writableRoots`, `networkAccess` validated but not applied. P-1/P-2 remain inapplicable. P9 and live verification stay with the OPO.
+
+Paths below use the same prefixes as the original hand-in. The earlier code references and measurements above describe their original snapshots, not new runs. See [B5 seams](SEAMS.md#b5-seam-inventory) for updated current and base lines.
+
+### Changes and entry points
+
+- **F1 / RV1 — recursive search.** `src/roleHook.ts:49,129` uses the descendant-aware check on both the lexical search base (before I/O) and the final target, including the existing-parent/new-leaf path. `src/rolePaths.ts:105` protects fixed entries, the instance, the lane state root, the spool and the base of every scoped pattern. A denial names the allowed roots. The installed Claude hook test (`Adapters/ClaudeAdapterV2.test.ts:1499`) checks both tools for restricted and unrestricted readers, including junctions in both directions, and retains normal and omitted-base controls.
+- **Accepted residual.** A recursive search inside an otherwise allowed root cannot exclude every descendant matching an unscoped component such as `orchestration-client` (`under: null`). Direct matching bases remain forbidden. Per the OPO Derived ruling in DEC-B5 (2026-12-17), as for C7's link residual, A4d supplies worktree/checkout, scratch and launch roots. The OPO checked that Orchestration, Fieldguide and the fork tracked no such path; scratch and launch folders are server-created. The actual instance home and its ancestors are excluded as search bases. The OPO re-checks on adding a project. This is hook-time protection, not a claim about an arbitrary tree's descendants.
+- **F2 / RV2 — glob grammar.** `src/rolePaths.ts:28,36,45` shares component checks between ordinary paths and globs. Short-name spellings, trailing dots/spaces and device names are rejected without removing valid wildcards. The installed hook test at `ClaudeAdapterV2.test.ts:1538` exercises both `Glob.pattern` and `Grep.glob`, preserving regex semantics for `Grep.pattern`.
+- **F3 / RV3 — effective Codex MCP config.** `Adapters/CodexAdapterV2.ts:1843,2661,8859,8873,9770` reads the admitted cwd's effective config before launching or resuming the native thread and on turns. Non-role entries, HTTP and stdio alike, get `mcp_servers.<name>.enabled = false`. The entitled entry is explicitly enabled with the resolved URL, thread header and omit list. Codex splits dotted keys on every dot, so a literal dotted name uses one structured table with the same per-entry flags; no overlapping parent and child overrides. A newly discovered name causes a fresh load before the turn. On-demand and rollback reloads use the role cwd, not the shared process's first cwd. No change to untagged config fallback. `CodexAdapterV2.test.ts:1120,1208` checks start, resume, fork, a changed config at turn start and refusal on failed or malformed reads. The failure witness records the local `config/read` discovery RPC itself, **no** subsequent skills, thread, turn or model request. No live-provider evidence is claimed.
+- **F4 / RV4 — owner check.** `src/roleLaunch.ts:371` compares requested and owning IDs at admission. Both resumes, and start/steer for both providers, reject a crossing if either is managed. This happens before Codex rebinds the native ID. `CodexAdapterV2.test.ts:1251` and `ClaudeAdapterV2.test.ts:1583` exercise an unmanaged requested ID over a managed provider thread. The Claude case checks both additional turn paths and the offered-packet count.
+- **F5 / RV9 — stock behavior.** `src/roleLaunch.ts:278` treats a missing, soft-deleted or null-id row as unmanaged unless the configured policy is missing or invalid. A failed lookup is not an absent row. `CodexAdapterV2.ts:9744` routes untagged `/goal` outside the regular start/error/cleanup path. `CodexAdapterV2.test.ts:1296,12727` covers all R4 states for both drivers and the single error wrapper on a rejected goal.
+- **F6 / RV5, RV6, RV10.** `ClaudeAdapterV2.ts:15769,16473` drops MCP app notes from managed start and steer only. At :2030–2058 strict boot timeouts log the boot phase and refuse with `Claude boot timed out`, separate from MCP registration timeout. `CodexAdapterV2.ts:9279,10587` keeps the refusal in both `cause` and `payload` for MCP apps and sign-in. Tests: `ClaudeAdapterV2.test.ts:1604,3465` (recorded query offers and SDK initialization via the native fake CLI); `CodexAdapterV2.test.ts:1269` (file removed, no further RPCs). New Codex refusal details: `Codex config unavailable`, `Codex config has an unreadable MCP table`, `Codex config has an unreadable MCP entry`. These and the boot refusal use the existing `Orchestration launch check: ` prefix.
+- **RV8.** Corrected B5.13/B5.14 to base :4479/:4483. B5.111–130 cover new sites; the other 110 entries keep their IDs. All 130 mapped to unique marked locations across nine files and to base hunks. B2 and B3b-NF untouched.
+
+### Remaining notes (RV7 / B5-A06)
+
+1. Claude's existing-target check passes realpath to `lexical` rather than stripping a verbatim prefix as `local` does. Such a prefix would fail closed; the audit's long-path probe did not return one.
+2. C7's control list does not include `CLAUDE.md` or `.claude`. A4d's `denyWriteGlobs` would need to protect them for other sessions sharing a worktree.
+3. The hook admits role MCP names before consulting `disallowedTools`; the SDK still receives the deny list.
+4. A whitespace-only pattern component still satisfies the frozen slash-free, nonempty component schema.
+5. The live Claude MCP app and sign-in methods use the already-admitted query; they do not re-check a file replacement until a later activation.
+6. `ProviderTurnStartService.ts:1686` still uses stock `historicalMessage` for a token estimate only, not provider delivery.
+
+Other RV10 observations are unchanged: the managed Codex shell does not receive the stock T3 thread-id environment override, and Codex plan mode can add its own instructions. See `o-fork-b5-audit/AUDIT.md:95–103` and `o-fork-b5-review/REVIEW.md:67–89` in the OPO scratch area.
+
+### Regression and suite evidence
+
+Windows, the existing offline installs, synthetic profile and test home under `D:\fork-build\b5`, Node 26.14.0. The clean-profile installation used by the independent reviewers additionally required `--config.minimum-release-age=0` for offline metadata (Opus Q6). No network fetch, provider, live T3 instance, probe, fixture recording or expectation change to Neon/replay. Durations in this section are wall seconds unless labelled otherwise. `vp test run --no-cache --reporter=json`, one worker per file invocation; the four services shared one three-worker run. For every suite failure the individual case was selected by itself on head, and if still failing, by itself at the pinned `06782639ed` base. The two base test files were checked against the pinned Git blobs.
+
+**Before production edits** (new tests on `ace5167d02`): Claude 0 passed / 5 failed / 343 filtered (21.28 s, exit 1); Codex 0/6/211 (4.37 s, exit 1). F1 and F2 returned allow, F3 omitted masks and continued to skills/thread work after a failed config read, F4 admitted the mismatched resume, F5 refused absent stock rows and wrapped the goal error twice, F6 leaked context, lost the refusal cause and called a boot timeout a registration timeout. The original Codex F4 failure used a flipped successful effect; a direct result assertion was rerun before editing production and showed `Success` instead of `Failure` (3.14 s, exit 1). **After fixes:** Claude 5/0/343 (5.27 s), Codex 7/0/210 (6.18 s and 10.16 s after adding the dynamic-config check, includes original B5 case), all exit 0. All 11 new cases passed in the complete adapter runs below.
+
+| Check | Passed / failed / skipped or result | Seconds | Exit |
+| --- | --- | ---: | ---: |
+| Lint, three packages | 1,793 files; 0 errors, 10 warnings outside changed files | 4.80 | 0 |
+| Typecheck bridge | clean | 0.96 | 0 |
+| Typecheck provider-core | clean | 0.95 | 0 |
+| Typecheck server including scripts | clean | 8.79 | 0 |
+| Bridge, 6 files | 18 / 0 / 0 | 19.34 | 0 |
+| Codex adapter | 217 / 0 / 0 | 24.90 | 0 |
+| Claude adapter | 346 / 2 / 0 | 38.61 | 1 |
+| Codex replay | 28 / 0 / 0 | 304.23 | 0 |
+| Session manager, turn start/control and handoff | 131 / 7 / 0 | 379.46 | 1 |
+| Neon (TF8 file), first run | 116 / 1 / 0 | 394.39 | 1 |
+| Neon rollback case alone | 1 / 0 / 116 | 8.78 | 0 |
+| Neon (TF8 file), full recheck | 117 / 0 / 0 | 572.45 | 0 |
+
+On the first run `Neon.test.ts:1561`, “TF7 TF8: no retry after rollback evidence refusal”, saw zero cancellations, expected one. It passed alone at head and then in a fresh full-file run. Cause unknown. No base isolate required for this non-reproducing case.
+
+The service file counts and file times were 68/0 session manager (6.55 s), 53/7 turn start (366.99 s), 3/0 turn control (0.01 s) and 7/0 handoff (0.01 s). Initial server typecheck failed on two Effect function-style diagnostics (11.61 s, exit 2); corrected and clean (16.29 s) before the final Claude warning change. Earlier lint was clean with the same warnings (6.48 s). Before that warning-label refinement Claude was also 346/2/0 (27.45 s), with the same two failures alone (head/base 3.45/5.19 and 3.14/2.35 s, exit 1 each).
+
+**Failed in isolation on both sides.** Each cell is a separate one-test invocation, exit 1. No assertion changed to eliminate a host failure.
+
+| File / case | Head s | Base s | Observation |
+| --- | ---: | ---: | --- |
+| Claude / original fork directory | 3.93 | 3.37 | Both compare `/workspace` and `C:\workspace` |
+| Claude / version change | 3.21 | 2.70 | Symlink EPERM |
+| Turn start / recover pushed thread tip | 7.73 | 7.01 | ProviderTurnStartError; cause unknown |
+| Turn start / restored setup, synchronous exit 0 | 123.65 | 123.30 | 120 s timeout; cause unknown |
+| Turn start / restored setup, synchronous exit 1 | 123.65 | 123.31 | 120 s timeout; cause unknown |
+| Turn start / restored setup, asynchronous exit 0 | 123.65 | 123.31 | 120 s timeout; cause unknown |
+| Turn start / recreation interrupts and retries | 2.67 | 2.35 | Expected Failure, observed Success; cause unknown |
+| Turn start / cleanup-first | 2.66 | 2.49 | Head: no expected worktree creation call. Base: ProviderTurnStartError. Same case fails, **different failure**, cause unknown. |
+| Turn start / startup-first | 2.66 | 2.40 | Expected false, observed true; cause unknown |
+
+The final non-green suites are Claude and turn start. Each remaining failed case also failed alone at base, subject to the cleanup-first distinction above. Lint and all three typechecks exited 0. No new deployment, remote action or P9 release.
+
+FORK-B5-FIX1-DONE bde90e0b802eb4bc93dba576bf6af090b75f670b
