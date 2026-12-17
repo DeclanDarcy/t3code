@@ -5857,6 +5857,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context !== undefined) {
               yield* completeProviderRetry(context, yield* DateTime.now);
+              // orchestration-bridge seam
+              // An async question may only be identified at completion. Buffered
+              // deltas would otherwise reach the user even when the question is suppressed.
+              if (
+                context.asyncMessageIds.has(payload.itemId) &&
+                launches.get(context.input.threadId)
+              )
+                return;
             }
             yield* agentMessageDeltas.append({
               turnId: payload.turnId,
@@ -6536,7 +6544,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (payload.item.type === "agentMessage") {
               if (payload.item.phase != null)
                 context.messagePhases.set(payload.item.id, payload.item.phase);
-              if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
+              // orchestration-bridge seam
+              if (payload.item.delivery === "async") {
+                context.asyncMessageIds.add(payload.item.id);
+                if (launches.get(context.input.threadId)) return;
+              }
               if (payload.item.phase == null || payload.item.phase === "final_answer") {
                 context.retriedFinalAnswers?.delete(payload.item.id);
                 yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {

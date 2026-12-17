@@ -1518,7 +1518,10 @@ export const layer: Layer.Layer<
         text: providerMessage.text,
         records: providerMessage.context?.records ?? [],
       });
-      const messageText = RoleLaunch.managed(projection.thread)
+      const managed = RoleLaunch.managed(projection.thread);
+      const unframedHistory =
+        managed && (session.driver === "codex" || session.driver === "claudeAgent");
+      const messageText = managed
         ? projectedText
         : withMessageSenderNote(providerMessage, projectedText);
       const slashCommand = isSlashCommandMessage(providerMessage);
@@ -2338,6 +2341,8 @@ export const layer: Layer.Layer<
           resumedHandoffContext = context;
           resumedRetryHandoff = yield* prepareRetryHandoff(context);
           const fits = yield* deliverContextHandoffs({
+            // orchestration-bridge seam
+            unframedHistory,
             handoffs: [...handoffs, ...resumedRetryHandoff.handoffs],
             providerThread: { ...resumed.success, id: providerThread.id },
             budget: context.budget,
@@ -2353,6 +2358,8 @@ export const layer: Layer.Layer<
           const freshContext = handoffContextForThread(freshThread);
           const handoff = rewoundHandoff ?? (yield* recoveryHandoff).handoff;
           const fitsFresh = yield* deliverContextHandoffs({
+            // orchestration-bridge seam
+            unframedHistory,
             handoffs: withRecoveryHandoff(handoff),
             providerThread: freshThread,
             budget: freshContext.budget,
@@ -2756,6 +2763,8 @@ export const layer: Layer.Layer<
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
           const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
           const delivery = yield* deliverContextHandoffs({
+            // orchestration-bridge seam
+            unframedHistory,
             handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
             deferInline: compact || slashCommand,
             providerThread: targetThread,
@@ -2808,7 +2817,10 @@ export const layer: Layer.Layer<
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
-          const text = slashCommand ? userText : withInlineContext(context, requestText);
+          // orchestration-bridge seam
+          const text = slashCommand
+            ? userText
+            : withInlineContext(context, requestText, unframedHistory);
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??

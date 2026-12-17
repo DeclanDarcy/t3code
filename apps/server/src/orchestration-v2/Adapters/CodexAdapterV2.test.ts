@@ -1688,9 +1688,11 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           { decision: "abort" },
         );
         yield* ask("applyPatchApproval", { ...legacy, fileChanges: {} }, { decision: "abort" });
-        for (const [threadId, text] of [
-          ["native-one", reply],
-          ["native-two", report],
+        for (const [threadId, text, isBlocking] of [
+          ["native-one", reply, true],
+          ["native-one", reply, false],
+          ["native-two", report, true],
+          ["native-two", report, false],
         ] as const) {
           yield* ask(
             "item/tool/requestUserInput",
@@ -1698,7 +1700,7 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
               ...common,
               threadId,
               turnId: "turn-" + threadId,
-              isBlocking: true,
+              isBlocking,
               questions: ["alpha", "beta"].map((questionId) => ({
                 id: questionId,
                 header: "Question",
@@ -1719,19 +1721,24 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           ),
           Effect.forkScoped,
         );
+        const question = {
+          type: "agentMessage",
+          id: "async-question",
+          delivery: "async",
+          questions: [{ title: "Which?", options: ["a", "b"] }],
+        };
+        const ids = { threadId: common.threadId, turnId: common.turnId };
+        yield* emit({
+          method: "item/started",
+          params: { ...ids, startedAtMs: 1, item: { ...question, text: "" } },
+        });
+        yield* emit({
+          method: "item/agentMessage/delta",
+          params: { ...ids, itemId: question.id, delta: "Which?" },
+        });
         yield* emit({
           method: "item/completed",
-          params: {
-            threadId: common.threadId,
-            turnId: common.turnId,
-            item: {
-              type: "agentMessage",
-              id: "async-question",
-              text: "Which?",
-              delivery: "async",
-              questions: [{ title: "Which?", options: ["a", "b"] }],
-            },
-          },
+          params: { ...ids, completedAtMs: 2, item: { ...question, text: "Which?" } },
         });
         yield* emit({
           method: "turn/completed",
@@ -1742,6 +1749,15 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
         });
         yield* Deferred.await(terminal);
         assert.isFalse(events.some((event) => event.type === "runtime_request.updated"));
+        assert.isFalse(
+          events.some(
+            (event) =>
+              (event.type === "message.updated" && event.message.text === "Which?") ||
+              (event.type === "turn_item.updated" &&
+                event.turnItem.type === "assistant_message" &&
+                event.turnItem.text === "Which?"),
+          ),
+        );
         yield* fs.remove(one.file);
         yield* refused(runtime.startTurn(turn(one, first)));
         const { message, ...resume } = turn(one, first);
