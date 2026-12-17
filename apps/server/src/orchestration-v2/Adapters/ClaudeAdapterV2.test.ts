@@ -1,3 +1,5 @@
+import * as Neon from "@t3tools/orchestration-bridge/neon";
+import { roleFixture } from "./CodexAdapterV2.testkit.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- workflow fixtures use files and the fake Claude CLI uses Node streams
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
@@ -1127,26 +1129,36 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
     launchArgs: string,
     cwd: string,
     disabledSkills: ReadonlyArray<string> = [],
+    role?: { readonly instance: string; readonly threadId: ThreadId },
   ) {
     const fileSystem = yield* FileSystem.FileSystem;
     const opened: Array<ClaudeAdapterV2.ClaudeAgentSdkQueryOptions> = [];
+    const offered: unknown[] = [];
+    let allocation = 0;
     const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
       instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
       settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs },
-      environment: {},
-      attachmentsDir: yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-append-" }),
+      environment: role ? { ENABLE_TOOL_SEARCH: "true" } : {},
+      attachmentsDir: role
+        ? NodePath.join(role.instance, "userdata", "attachments")
+        : yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-append-" }),
       fileSystem,
       path: yield* Path.Path,
       random: yield* SecureRandom.SecureRandom,
       idAllocator: yield* IdAllocator.IdAllocatorV2,
       queryRunner: {
-        allocateSessionId: Effect.succeed("native-thread-claude-append-file"),
+        allocateSessionId: Effect.sync(() =>
+          role ? "native-role-" + ++allocation : "native-thread-claude-append-file",
+        ),
         open: (input) =>
           Effect.sync(() => {
             opened.push(input.options);
             return {
               messages: Stream.never,
-              offer: () => Effect.void,
+              offer: (message) =>
+                Effect.sync(() => {
+                  offered.push(message);
+                }),
               setModel: () => Effect.void,
               applyFlagSettings: () => Effect.void,
               setPermissionMode: () => Effect.void,
@@ -1170,50 +1182,436 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
         assertComplete: Effect.void,
       },
     });
-    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      cwd,
-    });
-    const threadId = ThreadId.make("thread-claude-append-file");
-    if (disabledSkills.length > 0) {
-      yield* (yield* McpProviderSessions.McpProviderSessions).set({
-        environmentId: EnvironmentId.make("environment-claude-append-file"),
-        threadId,
-        providerSessionId: "mcp-session-claude-append-file",
-        providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
-        endpoint: "http://127.0.0.1:43123/mcp",
-        authorizationHeader: "Bearer secret-claude-token",
-        browserToolsAvailable: true,
-        tools: { servers: [], disabledSkills, fingerprint: "a" },
+    const send = Effect.fnUntraced(function* (threadId: ThreadId, cwd: string) {
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd,
       });
-    }
-    const runtime = yield* adapter.openSession({
-      threadId,
-      providerSessionId: ProviderSessionId.make("provider-session-claude-append-file"),
-      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-      runtimePolicy,
-    });
-    const providerThread = yield* runtime.ensureThread({
-      threadId,
-      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-      runtimePolicy,
-    });
-    const exit = yield* runtime
-      .startTurn(
-        makeClaudeTestTurnInput({
+      if (disabledSkills.length > 0) {
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-claude-append-file"),
           threadId,
-          providerThread,
-          now: yield* DateTime.now,
-          attemptId: RunAttemptId.make("attempt-claude-append-file"),
-          text: "What is the sentinel?",
-          attachments: [],
-          runtimePolicy,
-        }),
-      )
-      .pipe(Effect.exit);
-    return { exit, opened };
+          providerSessionId: "mcp-session-claude-append-file",
+          providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-claude-token",
+          browserToolsAvailable: true,
+          tools: { servers: [], disabledSkills, fingerprint: "a" },
+        });
+      }
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make(
+          role ? "session-" + threadId : "provider-session-claude-append-file",
+        ),
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        runtimePolicy,
+      });
+      const turn = makeClaudeTestTurnInput({
+        threadId,
+        providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-claude-append-file"),
+        text: "What is the sentinel?",
+        attachments: [],
+        runtimePolicy,
+      });
+      const exit = yield* runtime
+        .startTurn(
+          role
+            ? { ...turn, appContext: [{ key: "weather", text: "unwanted start context" }] }
+            : turn,
+        )
+        .pipe(Effect.exit);
+      return { exit, opened, offered, runtime, providerThread, turn };
+    });
+    return {
+      ...(yield* send(role?.threadId ?? ThreadId.make("thread-claude-append-file"), cwd)),
+      send,
+    };
   });
+
+  it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+    "B5 orchestration_thread_launch → Claude openSession, ensureThread, startTurn, forkThread, resumeThread, resumeTurn, PreToolUse and read log",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* roleFixture(CLAUDE_TEST_MODEL_SELECTION);
+        const { launch, instance, fs, path, temp } = fixture;
+        const first = yield* launch("writer");
+        const second = yield* launch("reader");
+        const run = (thread: typeof first) =>
+          startTurnWithLaunchArgs(
+            "--append-system-prompt-file missing --settings missing --add-dir extra --plugin-dir extension --permission-mode plan",
+            thread.cwd,
+            [],
+            { instance, threadId: thread.threadId },
+          ).pipe(Effect.provide(fixture.layer));
+        const claude = {
+          systemPromptMode: "preset_append",
+          systemPromptText: "prefix\r\n",
+          tools: ["Read", "Grep", "Glob", "Edit", "Write"],
+          writeRoots: [first.cwd],
+          readRoots: [first.cwd],
+          denyWriteGlobs: ["**/tests/**"],
+          readLogPath: first.log,
+        };
+        const valid = { ...first.common, provider: "claude", claude };
+        yield* first.write({ ...valid, claude: { ...claude, writeRoots: [] } });
+        const invalid = yield* Effect.flip(run(first));
+        assert.match(Neon.reason(invalid) ?? "", /write roots/);
+        yield* first.write(valid);
+        yield* second.write({
+          ...second.common,
+          provider: "claude",
+          claude: {
+            systemPromptMode: "custom",
+            systemPromptText: "separate",
+            tools: ["Read"],
+            readRoots: null,
+            writeRoots: [],
+          },
+        });
+        const writer = yield* run(first);
+        const reader = yield* writer.send(second.threadId, second.cwd);
+        assert.isTrue(Exit.isSuccess(writer.exit));
+        assert.isTrue(Exit.isSuccess(reader.exit));
+        const forkFailure = yield* Effect.flip(
+          reader.runtime.forkThread({
+            sourceProviderThread: writer.providerThread,
+            targetThreadId: second.threadId,
+            runtimePolicy: { ...CLAUDE_TEST_RUNTIME_POLICY, cwd: second.cwd },
+          }),
+        );
+        assert.equal(Neon.reason(forkFailure), "Orchestration launch check: fork refused");
+        const options = writer.opened[0]!;
+        assert.deepEqual(options.systemPrompt, {
+          type: "preset",
+          preset: "claude_code",
+          append: "prefix\r\n",
+        });
+        assert.equal(reader.opened[1]!.systemPrompt, "separate");
+        assert.deepEqual(reader.opened[1]!.tools, ["Read"]);
+        assert.deepEqual(reader.opened[1]!.mcpServers, {
+          "orchestration-implementer": {
+            type: "http",
+            url: "http://role.invalid",
+            headers: { "X-Orchestration-Thread": second.threadId },
+          },
+        });
+        assert.lengthOf(writer.offered, 2);
+        for (const packet of writer.offered) {
+          assert.include(JSON.stringify(packet), "What is the sentinel?");
+          assert.notInclude(JSON.stringify(packet), "prefix");
+          assert.notInclude(JSON.stringify(packet), "separate");
+        }
+        assert.deepEqual(options.tools, claude.tools);
+        assert.deepEqual(options.disallowedTools, ["Agent"]);
+        assert.deepEqual(options.settingSources, []);
+        assert.equal(options.strictMcpConfig, true);
+        assert.equal(options.permissionMode, "bypassPermissions");
+        assert.isUndefined(options.allowedTools);
+        assert.isUndefined(options.plugins);
+        assert.isUndefined(options.extraArgs);
+        assert.isUndefined(options.additionalDirectories);
+        assert.isUndefined(options.hooks?.SubagentStart);
+        assert.include(options.settings, { autoMemoryEnabled: false });
+        assert.include(options.env, {
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+          ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+        });
+        assert.isUndefined(options.env?.ENABLE_TOOL_SEARCH);
+        assert.deepEqual(options.mcpServers, {
+          "orchestration-implementer": {
+            type: "http",
+            url: "http://role.invalid",
+            headers: { "X-Orchestration-Thread": first.threadId },
+          },
+        });
+        const hook = options.hooks!.PreToolUse![0]!.hooks[0]!;
+        const call = Effect.fn("test.PreToolUse")(function* (
+          name: string,
+          toolInput: unknown,
+          allowed: boolean,
+        ) {
+          const result = yield* Effect.promise((signal) =>
+            hook(
+              {
+                hook_event_name: "PreToolUse",
+                session_id: "test",
+                transcript_path: "",
+                cwd: first.cwd,
+                tool_use_id: "id-" + name,
+                tool_name: name,
+                tool_input: toolInput,
+              } as Parameters<typeof hook>[0],
+              "id-" + name,
+              { signal },
+            ),
+          );
+          assert.include(
+            "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined,
+            { permissionDecision: allowed ? "allow" : "deny" },
+            name + JSON.stringify(toolInput),
+          );
+        });
+        yield* fs.writeFileString(path.join(first.cwd, "real.txt"), "sample");
+        yield* fs.makeDirectory(path.join(first.cwd, "Tests"));
+        yield* call("Read", { file_path: "real.txt" }, true);
+        yield* call("Grep", { pattern: "a.*b" }, true);
+        yield* call("Glob", { pattern: "**/*.ts" }, true);
+        yield* call("Edit", { file_path: "real.txt" }, true);
+        yield* call("Write", { file_path: "new.txt" }, true);
+        yield* call("Write", { file_path: "tests/new.ts" }, false);
+        yield* call("Read", { file_path: second.cwd }, false);
+        yield* call("Write", { file_path: path.join(second.cwd, "x") }, false);
+        yield* call("Read", { file_path: path.join(temp, "private", "file") }, false);
+        for (const file_path of [
+          "..\\other",
+          "C:ambiguous",
+          "AUX.txt",
+          "short~1",
+          "foo:alt",
+          1,
+          undefined,
+        ])
+          yield* call("Read", { file_path }, false);
+        yield* call("Glob", { pattern: "../*.ts" }, false);
+        yield* call("Grep", { pattern: "x", path: null }, false);
+        for (const name of [
+          "Agent",
+          "Bash",
+          "PowerShell",
+          "mcp__orchestration-other__read",
+          "mcp__t3-code__read",
+        ])
+          yield* call(name, {}, false);
+        yield* call("mcp__orchestration-implementer__run", {}, true);
+        const records = (yield* fs.readFileString(first.log))
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        assert.deepEqual(
+          records.map((r) => r.tool),
+          ["Read", "Grep", "Glob"],
+        );
+        assert.include(records[0], {
+          threadId: first.threadId,
+          toolUseId: "id-Read",
+          rawPath: "real.txt",
+          resolvedPath: path.join(first.cwd, "real.txt"),
+          exists: true,
+          pattern: null,
+        });
+        yield* fs.remove(first.log);
+        yield* fs.makeDirectory(first.log);
+        yield* call("Read", { file_path: "real.txt" }, false);
+        const { message, ...resume } = reader.turn;
+        yield* reader.runtime.resumeThread(resume);
+        yield* fs.remove(second.file);
+        const loadFailure = yield* Effect.flip(reader.runtime.resumeThread(resume));
+        assert.isDefined(reader.runtime.resumeTurn);
+        const turnFailure = yield* Effect.flip(
+          reader.runtime.resumeTurn({ ...resume, messageId: message.messageId }),
+        );
+        for (const failure of [loadFailure, turnFailure]) {
+          assert.match(Neon.reason(failure) ?? "", /launch file missing or unreadable/);
+        }
+        assert.lengthOf(writer.opened, 2);
+        assert.lengthOf(writer.offered, 2);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+  const fixLayer = Layer.mergeAll(
+    IdAllocator.layer,
+    McpProviderSessions.layer,
+    NodeServices.layer,
+    NodeCrypto.layer,
+  );
+  const openRole = Effect.fn("test.openRole")(function* (writer: boolean) {
+    const fixture = yield* roleFixture(CLAUDE_TEST_MODEL_SELECTION);
+    const { temp, fs, path, instance } = fixture;
+    const thread = yield* fixture.launch("subject");
+    const folder = (name: string) => path.join(temp, name);
+    for (const dir of ["fixed", "scope", "queue", "safe"]) yield* fs.makeDirectory(folder(dir));
+    yield* thread.write({
+      ...thread.common,
+      protected: {
+        paths: [folder("fixed/private"), folder("lexical/private")],
+        patterns: [
+          { component: "client", match: "exact", under: null },
+          { component: "hidden-", match: "prefix", under: folder("scope/nested") },
+        ],
+      },
+      spoolRoot: folder("queue/spool"),
+      provider: "claude",
+      claude: {
+        systemPromptMode: "custom",
+        systemPromptText: "role",
+        tools: writer ? ["Grep", "Glob", "Read", "Edit"] : ["Grep", "Glob", "Read"],
+        writeRoots: writer ? [thread.cwd] : [],
+        readRoots: writer ? null : [temp],
+      },
+    });
+    const session = yield* startTurnWithLaunchArgs("", thread.cwd, [], {
+      instance,
+      threadId: thread.threadId,
+    }).pipe(Effect.provide(fixture.layer));
+    assert.isTrue(Exit.isSuccess(session.exit));
+    const hook = session.opened[0]!.hooks!.PreToolUse![0]!.hooks[0]!;
+    const invoke = Effect.fn("test.search")(function* (tool: string, input: unknown) {
+      const result = yield* Effect.promise((signal) =>
+        hook(
+          {
+            hook_event_name: "PreToolUse",
+            session_id: "test",
+            transcript_path: "",
+            cwd: thread.cwd,
+            tool_use_id: "fixture",
+            tool_name: tool,
+            tool_input: input,
+          } as Parameters<typeof hook>[0],
+          "fixture",
+          { signal },
+        ),
+      );
+      assert.isTrue("hookSpecificOutput" in result);
+      return "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined;
+    });
+    return { ...session, fixture, folder, invoke };
+  });
+
+  it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+    "B5 F1 Claude startTurn PreToolUse checks lexical and resolved recursive-search ancestors",
+    () =>
+      Effect.gen(function* () {
+        for (const writer of [false, true]) {
+          const { invoke, folder, fixture } = yield* openRole(writer);
+          NodeFS.symlinkSync(folder("safe"), folder("lexical"), "junction");
+          NodeFS.symlinkSync(folder("fixed"), folder("alias"), "junction");
+          yield* fixture.fs.makeDirectory(folder("scope/nested"));
+          for (const [tool, pattern] of [
+            ["Grep", "needle"],
+            ["Glob", "**/*.ts"],
+          ] as const) {
+            for (const path of [
+              fixture.temp,
+              folder("fixed"),
+              folder("lexical"),
+              folder("alias"),
+              folder("queue"),
+              folder("scope"),
+              folder("scope/nested"),
+              folder("safe/client"),
+            ]) {
+              const denial = yield* invoke(tool, { path, pattern });
+              assert.include(denial, { permissionDecision: "deny" }, path);
+              assert.include(JSON.stringify(denial), "Allowed roots:");
+            }
+            assert.include(yield* invoke(tool, { path: folder("safe"), pattern }), {
+              permissionDecision: "allow",
+            });
+            assert.include(yield* invoke(tool, { pattern }), { permissionDecision: "allow" });
+          }
+          assert.include(yield* invoke("Read", { file_path: folder("safe/client") }), {
+            permissionDecision: "deny",
+          });
+        }
+      }).pipe(Effect.scoped, Effect.provide(fixLayer)),
+  );
+
+  it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+    "B5 F2 Claude startTurn PreToolUse applies Windows component rules to both glob arguments",
+    () =>
+      Effect.gen(function* () {
+        const { invoke } = yield* openRole(true);
+        for (const pattern of [
+          "PROGRA~1/*",
+          "a/.. /file",
+          "a./*.ts",
+          "x/AUX.txt",
+          "LPT1/**",
+          "T3-HOM~1/**",
+        ]) {
+          assert.include(
+            yield* invoke("Glob", { pattern }),
+            { permissionDecision: "deny" },
+            pattern,
+          );
+          assert.include(
+            yield* invoke("Grep", { pattern: "x", glob: pattern }),
+            { permissionDecision: "deny" },
+            pattern,
+          );
+        }
+        assert.include(yield* invoke("Grep", { pattern: "a.*b", glob: "**/*test*.ts" }), {
+          permissionDecision: "allow",
+        });
+      }).pipe(Effect.scoped, Effect.provide(fixLayer)),
+  );
+  const steering = Effect.fn("test.roleSteer")(function* (
+    turn: ProviderAdapter.ProviderAdapterV2TurnInput,
+  ) {
+    return {
+      threadId: turn.threadId,
+      runId: turn.runId,
+      providerThread: turn.providerThread,
+      providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+        driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+        nativeTurnId: `turn:${turn.attemptId}`,
+      }),
+      message: { ...turn.message, text: "steer packet" },
+      appContext: [{ key: "weather", text: "unwanted steer context" }],
+    };
+  });
+
+  it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+    "B5 F4 Claude resumeThread, startTurn and steerTurn reject an unmanaged id over a role conversation",
+    () =>
+      Effect.gen(function* () {
+        const { fixture, turn, runtime, offered } = yield* openRole(true);
+        const stock = yield* fixture.launch("stock");
+        fixture.tags.set(stock.threadId, []);
+        const mismatch = { ...turn, threadId: stock.threadId };
+        const results = [
+          yield* Effect.result(runtime.resumeThread(mismatch)),
+          yield* Effect.result(runtime.startTurn(mismatch)),
+          yield* Effect.result(runtime.steerTurn(yield* steering(mismatch))),
+        ];
+        assert.deepEqual(
+          results.map((r) => r._tag === "Failure" && !!Neon.reason(r.failure)),
+          [true, true, true],
+        );
+        assert.lengthOf(offered, 1);
+      }).pipe(Effect.scoped, Effect.provide(fixLayer)),
+  );
+
+  it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+    "B5 F6 Claude startTurn and steerTurn omit MCP app context but deliver both packets",
+    () =>
+      Effect.gen(function* () {
+        const { turn, runtime, offered } = yield* openRole(true);
+        yield* runtime.steerTurn(yield* steering(turn));
+        assert.lengthOf(offered, 2);
+        assert.include(JSON.stringify(offered[0]), "What is the sentinel?");
+        assert.include(JSON.stringify(offered[1]), "steer packet");
+        assert.notInclude(JSON.stringify(offered), "unwanted");
+      }).pipe(Effect.scoped, Effect.provide(fixLayer)),
+  );
 
   const appendSystemPrompt = (options: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined) =>
     (options?.systemPrompt as { readonly append?: string } | undefined)?.append;
@@ -2964,7 +3362,8 @@ describe("ClaudeAdapterV2 native fork", () => {
   );
 });
 
-function makeFakeClaudeCli(answerSetServers = true) {
+function makeFakeClaudeCli(answerSetServers: boolean | "error" | "stall-boot" = true) {
+  const registration = Deferred.makeUnsafe<void>();
   const spawns: Array<SpawnOptions> = [];
   const controlRequests: Array<object> = [];
   const stdins: Array<NodeStream.PassThrough> = [];
@@ -2992,12 +3391,23 @@ function makeFakeClaudeCli(answerSetServers = true) {
         pending = pending.slice(end + 1);
         if (frame.type !== "control_request") continue;
         controlRequests.push(frame.request);
+        if (answerSetServers === "stall-boot" && frame.request.subtype === "initialize") {
+          Deferred.doneUnsafe(registration, Effect.void);
+          continue;
+        }
         const setServers = frame.request.subtype === "mcp_set_servers";
+        if (setServers) Deferred.doneUnsafe(registration, Effect.void);
         if (setServers && !answerSetServers) continue;
         const response = {
           subtype: "success",
           request_id: frame.request_id,
-          response: setServers ? { added: [], removed: [], errors: {} } : {},
+          response: setServers
+            ? {
+                added: [],
+                removed: [],
+                errors: answerSetServers === "error" ? { role: "unavailable" } : {},
+              }
+            : {},
         };
         stdout.write(`${JSON.stringify({ type: "control_response", response })}\n`);
       }
@@ -3009,7 +3419,7 @@ function makeFakeClaudeCli(answerSetServers = true) {
     return child;
   };
   const closed = () => stdins.length > 0 && stdins.every((stdin) => stdin.writableEnded);
-  return { spawn, spawns, controlRequests, closed };
+  return { spawn, spawns, controlRequests, closed, registration };
 }
 
 describe("ClaudeAdapterV2 MCP credential channel", () => {
@@ -3021,6 +3431,7 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
   const openWith = (
     cli: ReturnType<typeof makeFakeClaudeCli>,
     native?: ProviderEventLoggers.EventNdjsonLogger,
+    strict = false,
   ) =>
     Effect.gen(function* () {
       const runner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
@@ -3037,6 +3448,7 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
             environment: { PATH: "/usr/bin" },
             mcpServers: { "t3-code": t3McpServer },
           }),
+          ...(strict ? { strictMcpConfig: true } : {}),
           pathToClaudeCodeExecutable: "/opt/claude/cli.js",
           spawnClaudeCodeProcess: cli.spawn,
         },
@@ -3050,6 +3462,32 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
 
+  it.effect("B5 F6 Claude query runner distinguishes a boot timeout from registration", () =>
+    Effect.gen(function* () {
+      const cli = makeFakeClaudeCli("stall-boot");
+      const opening = yield* Effect.flip(openWith(cli, undefined, true)).pipe(Effect.forkScoped);
+      yield* Deferred.await(cli.registration);
+      yield* TestClock.adjust("5 minutes");
+      assert.equal(
+        Neon.reason(yield* Fiber.join(opening)),
+        "Orchestration launch check: Claude boot timed out",
+      );
+      assert.lengthOf(cli.spawns, 1);
+    }),
+  );
+  it.effect.each([false, "error"] as const)(
+    "B5 refuses failed role registration without retry: %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const cli = makeFakeClaudeCli(mode);
+        const opening = yield* Effect.flip(openWith(cli, undefined, true)).pipe(Effect.forkScoped);
+        yield* Deferred.await(cli.registration);
+        if (mode === false) yield* TestClock.adjust("90 seconds");
+        const failure = yield* Fiber.join(opening);
+        assert.match(Neon.reason(failure) ?? "", /MCP registration (timed out|failed)/);
+        assert.equal(cli.spawns.length, 1);
+      }),
+  );
   it.effect("sends MCP servers over stdin, not argv or the environment", () =>
     Effect.gen(function* () {
       const cli = makeFakeClaudeCli();

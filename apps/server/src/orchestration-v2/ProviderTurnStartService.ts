@@ -1,5 +1,7 @@
 // orchestration-bridge seam
 import * as Neon from "@t3tools/orchestration-bridge/neon";
+// orchestration-bridge seam
+import { RoleLaunch } from "@t3tools/orchestration-bridge/servers";
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -953,6 +955,30 @@ export const layer: Layer.Layer<
         settleStartFailure,
       );
       if (!forkCheck) return;
+      // orchestration-bridge seam
+      if (providerThread.driver === "codex" || providerThread.driver === "claudeAgent") {
+        for (const transfer of projection.contextTransfers) {
+          if (
+            transfer.type !== "fork" ||
+            transfer.targetThreadId !== run.threadId ||
+            (transfer.targetRunId !== run.id &&
+              sideChatHandoff?.transferId !== transfer.id &&
+              !handoffs.some((handoff) => handoff.transferId === transfer.id))
+          )
+            continue;
+          const checked = yield* Effect.result(
+            RoleLaunch.checkForkSource(projectionStore, transfer.sourceThreadId),
+          );
+          if (checked._tag === "Failure") {
+            yield* settleStartFailure({
+              signal: "provider-thread-load-failure",
+              title: "Provider turn failed to start",
+              error: checked.failure,
+            });
+            return;
+          }
+        }
+      }
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS
@@ -1487,13 +1513,14 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const messageText = withMessageSenderNote(
-        providerMessage,
-        projectComposerContextForProvider({
-          text: providerMessage.text,
-          records: providerMessage.context?.records ?? [],
-        }),
-      );
+      // orchestration-bridge seam
+      const projectedText = projectComposerContextForProvider({
+        text: providerMessage.text,
+        records: providerMessage.context?.records ?? [],
+      });
+      const messageText = RoleLaunch.managed(projection.thread)
+        ? projectedText
+        : withMessageSenderNote(providerMessage, projectedText);
       const slashCommand = isSlashCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||

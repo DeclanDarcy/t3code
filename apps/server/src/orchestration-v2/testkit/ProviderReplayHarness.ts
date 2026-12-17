@@ -435,8 +435,9 @@ export function layerWithRegistry<Error>(
       ),
     ),
   );
-  const layerContextHandoffServiceProvided = ContextHandoffService.layer.pipe(
-    Layer.provide(IdAllocator.layer),
+  // orchestration-bridge seam
+  const layerContextHandoffServiceProvided = ContextHandoffService.layerFromProjection.pipe(
+    Layer.provide(Layer.merge(layerStores, IdAllocator.layer)),
   );
   const layerPersistence = Layer.mergeAll(
     layerStores,

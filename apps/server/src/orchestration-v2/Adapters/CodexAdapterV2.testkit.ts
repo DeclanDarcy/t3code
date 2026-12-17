@@ -1,3 +1,174 @@
+import {
+  CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  type ModelSelection,
+  type OrchestrationV2ThreadProjection,
+  type Project,
+  ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import {
+  executeOrchestrationThreadLaunch,
+  type OrchestrationLaunchHost,
+} from "@t3tools/orchestration-bridge/launch";
+import * as Policy from "@t3tools/orchestration-bridge/policy";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ProjectionStore from "../ProjectionStore.ts";
+import type * as DateTime from "effect/DateTime";
+import * as FileSystem from "effect/FileSystem";
+import * as Digest from "effect/crypto/Digest";
+import * as Hex from "effect/encoding/Hex";
+import * as Path from "effect/Path";
+
+const encodePolicy = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+export const roleFixture = Effect.fn("test.roleFixture")(function* (selection: ModelSelection) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const digest = yield* Digest.Digest;
+  const sessions = yield* McpProviderSessions.McpProviderSessions;
+  const temp = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "role-" }));
+  const stateRoot = path.join(temp, "state");
+  const instance = path.join(temp, "instance");
+  const home = path.join(instance, "provider");
+  const projectId = ProjectId.make("project-b5");
+  const role = "implementer";
+  const server = "orchestration-" + role;
+  for (const folder of [home, path.join(stateRoot, "launch"), path.join(stateRoot, "reads")]) {
+    yield* fs.makeDirectory(folder, { recursive: true });
+  }
+  const sha = (text: string) =>
+    digest
+      .digest(Digest.sha256, new TextEncoder().encode(text))
+      .pipe(Effect.map(Hex.encode), Effect.orDie);
+  const policyPath = path.join(temp, "policy.json");
+  const policyText = yield* encodePolicy({
+    version: 2,
+    roles: { [role]: { t3Tools: [] } },
+    laneHook: { exe: path.join(temp, "hook.exe"), stateRoot },
+  }).pipe(Effect.orDie);
+  yield* fs.writeFileString(policyPath, policyText);
+  const policyState = Policy.parsePolicyJson(policyText, policyPath, yield* sha(policyText));
+  const tags = new Map<ThreadId, string[]>();
+  const deletions = new Map<ThreadId, DateTime.Utc>();
+  const layer = Layer.mergeAll(
+    Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+      findThread: (id: ThreadId) =>
+        Effect.succeed(
+          tags.has(id) ? { tags: tags.get(id), deletedAt: deletions.get(id) ?? null } : null,
+        ),
+    } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+    Layer.succeed(Policy.OrchestrationBridgePolicy, {
+      policyState,
+      evaluateThread: () => Effect.die("unused"),
+      isToolAllowedForThread: () => Effect.die("unused"),
+    }),
+  );
+  const launch = Effect.fn("test.orchestration_thread_launch")(function* (label: string) {
+    const cwd = path.join(temp, label);
+    yield* fs.makeDirectory(cwd);
+    const host: OrchestrationLaunchHost = {
+      isThreadCaller: false,
+      requestNamespace: "test",
+      callerRuntimeModeCeiling: "full-access",
+      newCommandId: () => Effect.succeed(CommandId.make("b5-" + label)),
+      ensureScratchProject: () => Effect.succeed({ projectId }),
+      getProject: () =>
+        Effect.succeedSome({
+          id: projectId,
+          workspaceRoot: cwd,
+          defaultModelSelection: selection,
+          scripts: [],
+        } as unknown as Project),
+      workspaceScanDirectory: Effect.succeed,
+      getThreadShell: () => Effect.succeed(null),
+      getSettings: () => Effect.succeed(DEFAULT_SERVER_SETTINGS),
+      getProviders: () => Effect.succeed([]),
+      refreshWorkspaceSnapshot: () => Effect.succeed([]),
+      validateModelSelection: ({ requestedSelection }) => Effect.succeed(requestedSelection),
+      resolveRuntimeMode: (ceiling, requested) => Effect.succeed(requested ?? ceiling),
+      checkWorktreeBase: () => Effect.void,
+      listWorktreePaths: () => Effect.succeed([]),
+      runGit: () => Effect.succeed(null),
+      checkOutputSchema: () => null,
+      isPendingUpload: () => true,
+      launchThread: (step) =>
+        Effect.sync(() => {
+          tags.set(step.threadId, []);
+          return {
+            resumed: false,
+            projection: {
+              thread: { ...step, id: step.threadId, worktreePath: null },
+              runs: [],
+            } as unknown as OrchestrationV2ThreadProjection,
+          };
+        }),
+      setThreadTag: ({ threadId, tag }) =>
+        Effect.sync(() => {
+          tags.get(threadId)!.push(tag);
+        }),
+      threadLinkFor: () => undefined,
+    };
+    const { threadId, modelSelection } = yield* executeOrchestrationThreadLaunch(
+      { projectId, title: label, role, toolOverrides: { mcpServers: { [server]: true } } },
+      { runtimeMode: "full-access", interactionMode: "default", linkOrigin: undefined },
+      host,
+    );
+    const hash = yield* sha(threadId);
+    const file = path.join(stateRoot, "launch", hash + ".json");
+    const log = path.join(stateRoot, "reads", hash + ".jsonl");
+    const common = {
+      version: 1,
+      threadId,
+      role,
+      spoolRoot: path.join(temp, "spool"),
+      protected: {
+        paths: [path.join(temp, "private")],
+        patterns: [
+          { component: "client", match: "exact", under: null },
+          { component: "blocked-", match: "prefix", under: temp },
+        ],
+      },
+    };
+    yield* sessions.set({
+      threadId,
+      providerInstanceId: selection.instanceId,
+      providerSessionId: label,
+      environmentId: EnvironmentId.make("test"),
+      endpoint: "http://t3.invalid",
+      authorizationHeader: "fixture",
+      browserToolsAvailable: true,
+      tools: {
+        fingerprint: label,
+        disabledSkills: ["unrelated"],
+        servers: [
+          {
+            name: "foreign",
+            transport: { type: "http", url: "http://foreign.invalid", headers: [] },
+          },
+          {
+            name: server,
+            transport: {
+              type: "http",
+              url: "http://role.invalid",
+              headers: [{ name: "X-Orchestration-Thread", value: threadId, sensitive: false }],
+            },
+          },
+        ],
+      },
+    });
+    return {
+      common,
+      threadId,
+      modelSelection,
+      file,
+      log,
+      cwd,
+      write: (obj: unknown) => fs.writeFileString(file, JSON.stringify(obj)),
+    };
+  });
+  return { launch, fs, path, instance, home, stateRoot, tags, deletions, layer, temp };
+});
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CodexSettings, type ProviderReplayTranscript } from "@t3tools/contracts";

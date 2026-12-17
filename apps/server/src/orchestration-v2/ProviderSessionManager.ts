@@ -2,6 +2,8 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 // orchestration-bridge seam
 import { resolveThreadHeaderReference } from "@t3tools/orchestration-bridge/headers";
 import { filterOrchestrationMcpServers } from "@t3tools/orchestration-bridge/servers";
+// orchestration-bridge seam
+import { RoleLaunch, roleServers } from "@t3tools/orchestration-bridge/servers";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -573,7 +575,8 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => "off" as const),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
+        // orchestration-bridge seam
+        function* (threadId: ThreadId, driver: string | undefined) {
           if (Option.isNone(serverSettings))
             return {
               browser: true,
@@ -597,8 +600,11 @@ export const layerWithOptions = (
                   },
                 );
               }
-              const entitled =
-                filtered.dropped.length === 0
+              // orchestration-bridge seam
+              const only = roleServers(filtered.servers, thread, driver);
+              const entitled = only
+                ? agentTools(only, [])
+                : filtered.dropped.length === 0
                   ? resolved
                   : agentTools(filtered.servers, resolved.disabledSkills);
               return yield* withEnvironmentReferences(threadId, entitled);
@@ -775,21 +781,26 @@ export const layerWithOptions = (
               threadId,
               Effect.gen(function* () {
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
+                // orchestration-bridge seam
+                const adapter = yield* registry.get(providerInstanceId).pipe(Effect.option);
                 const {
                   browser: browserToolsAvailable,
                   device: deviceToolsAvailable,
                   tools,
-                } = yield* agentAccessSettings(threadId);
+                  // orchestration-bridge seam
+                } = yield* agentAccessSettings(threadId, Option.getOrUndefined(adapter)?.driver);
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests", "issues"]);
                 if (browserToolsAvailable) capabilities.add("preview");
                 if (deviceToolsAvailable) capabilities.add("device");
-                const backgroundWait = yield* registry.get(providerInstanceId).pipe(
-                  Effect.flatMap((adapter) => adapter.getCapabilities()),
-                  Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
-                  Effect.option,
-                );
+                // orchestration-bridge seam
+                const backgroundWait = Option.isNone(adapter)
+                  ? Option.none<boolean>()
+                  : yield* adapter.value.getCapabilities().pipe(
+                      Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
+                      Effect.option,
+                    );
                 if (Option.getOrElse(backgroundWait, () => false)) {
                   capabilities.add("background-wait");
                 }
@@ -2893,7 +2904,21 @@ export const layerWithOptions = (
                 isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
               ),
               Effect.flatMap((loaded) =>
-                loaded ? Effect.succeed(input.providerThread) : runtime.resumeThread(input),
+                // orchestration-bridge seam
+                loaded
+                  ? RoleLaunch.reuse(runtime, threadId, input.runtimePolicy?.cwd).pipe(
+                      Effect.as(input.providerThread),
+                      Effect.mapError(
+                        (cause) =>
+                          new ProviderAdapter.ProviderAdapterResumeThreadError({
+                            driver: runtime.driver,
+                            providerThreadId: input.providerThread.id,
+                            providerSessionId,
+                            cause,
+                          }),
+                      ),
+                    )
+                  : runtime.resumeThread(input),
               ),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
@@ -3545,6 +3570,10 @@ export const layerWithOptions = (
                   threadId: input.threadId,
                   providerInstanceId: existing.runtime.instanceId,
                 });
+                // orchestration-bridge seam
+                yield* RoleLaunch.reuse(existing.runtime, input.threadId, cwd).pipe(
+                  Effect.mapError((cause) => new ProviderSessionOpenError({ ...target, cause })),
+                );
                 yield* touchActivity(input.providerSessionId);
                 return existing.exposedRuntime;
               }

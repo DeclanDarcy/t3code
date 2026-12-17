@@ -1,5 +1,8 @@
 import type { OrchestrationV2Actor } from "@t3tools/contracts";
 
+// orchestration-bridge seam
+export * as RoleLaunch from "./roleLaunch.ts";
+
 import {
   ORCHESTRATION_MCP_SERVER_PREFIX,
   ORCHESTRATION_OWNER_MCP_SERVER,
@@ -100,4 +103,15 @@ export function filterOrchestrationMcpServers<T extends { readonly name: string 
     }
   }
   return { servers: kept, dropped };
+}
+
+// orchestration-bridge seam
+export function roleServers<T extends { readonly name: string }>(
+  entitled: readonly T[],
+  thread: ThreadServerEntitlementSubject,
+  driver: string | undefined,
+) {
+  if ((driver !== "codex" && driver !== "claudeAgent") || !thread.tags?.includes(ORCHESTRATION_TAG))
+    return undefined;
+  return entitled.filter((server) => server.name.startsWith(ORCHESTRATION_MCP_SERVER_PREFIX));
 }

@@ -526,6 +526,7 @@ it.each([
 
 function makeLocalCommandHarness(input: {
   readonly text: string;
+  readonly managed?: boolean;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
@@ -648,11 +649,15 @@ function makeLocalCommandHarness(input: {
     createdAt: now,
     updatedAt: now,
   };
+  const threadTags: Pick<OrchestrationV2ThreadProjection["thread"], "tags"> = input.managed
+    ? { tags: ["orchestration", "orchestration-role:implementer"] }
+    : {};
   let projection: OrchestrationV2ThreadProjection = {
     thread: {
       id: threadId,
       activeProviderThreadId: providerThreadId,
       projectId: ProjectId.make("project-native-account-command"),
+      ...threadTags,
       deletedAt: null,
       runtimeMode: "full-access",
       interactionMode: "default",
@@ -2221,6 +2226,24 @@ effectIt.effect.each([
     );
     expect(source).toBe(input.source);
   }),
+);
+
+effectIt.effect.each([true, false])(
+  "B5 ProviderTurnStartService.start preserves MCP text (managed %s)",
+  (managed) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "packet",
+        createdBy: "agent",
+        managed,
+        sideChat: { contextRun: "delivered" },
+      });
+      yield* harness.start;
+      const message = harness.startTurn.mock.calls[0]?.[0].message;
+      expect(message?.createdBy).toBe("agent");
+      if (managed) expect(message?.text).toBe("packet");
+      else expect(message?.text).toContain("[T3 Code:");
+    }),
 );
 
 effectIt.effect("sends new steering text when restarting a manual continuation", () =>
