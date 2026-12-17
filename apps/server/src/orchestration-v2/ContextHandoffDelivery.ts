@@ -26,13 +26,22 @@ export const isSlashCommandMessage = (message: {
 }): boolean => message.role === "user" && SLASH_COMMAND.test(message.text);
 
 /** The provider prompt for a turn that carries inline context ahead of the user's text. */
-export const withInlineContext = (context: string, userText: string): string =>
-  context === "" ? userText : `${context}\n\nUser message:\n${userText}`;
+// orchestration-bridge seam
+export const withInlineContext = (
+  context: string,
+  userText: string,
+  unframedHistory = false,
+): string =>
+  context === ""
+    ? userText
+    : `${context}\n\n${unframedHistory ? "" : "User message:\n"}${userText}`;
 
 /** Persist around injection; ambiguous delivery requires a fresh native thread. Call unsent if refused before prompt consumption. */
 export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextHandoffs")(
   function* <InjectError = never, PersistError = never, BudgetError = never>(input: {
     readonly handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>;
+    // orchestration-bridge seam
+    readonly unframedHistory?: boolean;
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly runId?: RunId;
     readonly budget: number | Effect.Effect<number, BudgetError>;
@@ -53,16 +62,20 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     if (pending.length === 0 || (input.deferInline && input.inject === undefined))
       return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
     const budget = typeof input.budget === "number" ? input.budget : yield* input.budget;
-    let coverage = pending
-      .map(
-        (handoff) =>
-          `Context handoff (${handoff.strategy === "fork_delta_summary" ? "merge_back / fork_delta_summary" : handoff.strategy}):\n${
-            handoff.history?.coverage ??
-            `From thread ${handoff.threadId}, runs ${handoff.coveredRunOrdinals.from}-${handoff.coveredRunOrdinals.to}. Recover history with t3_thread_read, view=activity, afterPosition=-1; paginate with afterPosition=nextPosition, and use itemId/textOffset for long items.`
-          }`,
-      )
-      .join("\n");
-    if (historyCost([], coverage) > Math.min(4_000, budget / 2)) {
+    // orchestration-bridge seam
+    const { unframedHistory = false } = input;
+    let coverage = unframedHistory
+      ? ""
+      : pending
+          .map(
+            (handoff) =>
+              `Context handoff (${handoff.strategy === "fork_delta_summary" ? "merge_back / fork_delta_summary" : handoff.strategy}):\n${
+                handoff.history?.coverage ??
+                `From thread ${handoff.threadId}, runs ${handoff.coveredRunOrdinals.from}-${handoff.coveredRunOrdinals.to}. Recover history with t3_thread_read, view=activity, afterPosition=-1; paginate with afterPosition=nextPosition, and use itemId/textOffset for long items.`
+              }`,
+          )
+          .join("\n");
+    if (!unframedHistory && historyCost([], coverage) > Math.min(4_000, budget / 2)) {
       const strategies = Array.from(new Set(pending.map((handoff) => handoff.strategy)));
       coverage = `Context handoff (${strategies.join(", ")}). ${pending.length} handoff records; detailed coverage references omitted. Recover an omitted item only when the request needs it, with t3_thread_read({threadId:"${input.providerThread.appThreadId ?? pending[0]!.threadId}",view:"activity",itemId:"<omitted item ID>",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Follow fork/handoff source references in activity. Items included below need no read.`;
     }
@@ -74,20 +87,25 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         seen.add(message.itemId);
         return true;
       })
-      .map((message) => ({ ...message, text: quoteSlashCommands(message.text) }));
-    const oldContext = quoteSlashCommands(
-      pending
-        .filter((handoff) => handoff.history === undefined)
-        .map((handoff) => handoff.summaryText)
-        .join("\n\n"),
-    );
-    const fullCoverage =
-      oldContext && historyCost([], `${coverage}\n${oldContext}`) + 512 <= budget
-        ? `${coverage}\n${oldContext}`
-        : coverage;
+      // orchestration-bridge seam
+      .map((message) =>
+        unframedHistory ? message : { ...message, text: quoteSlashCommands(message.text) },
+      );
+    // orchestration-bridge seam
+    const summary = pending
+      .filter((handoff) => handoff.history === undefined)
+      .map((handoff) => handoff.summaryText)
+      .join("\n\n");
+    if (unframedHistory) {
+      coverage = summary;
+    } else if (summary) {
+      const withSummary = `${coverage}\n${quoteSlashCommands(summary)}`;
+      if (historyCost([], withSummary) + 512 <= budget) coverage = withSummary;
+    }
     const selected = selectHistory({
+      unframedHistory,
       messages,
-      coverage: fullCoverage,
+      coverage,
       omittedItems: pending.reduce((sum, handoff) => sum + (handoff.history?.omittedItems ?? 0), 0),
       omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
       budget,
@@ -140,10 +158,10 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         return yield* new ContextHandoffDeliveryUncertainError();
       }
       yield* persist("pending");
-      const injected = yield* input.inject({
-        messages: selected.messages,
-        context: selected.context,
-      });
+      // orchestration-bridge seam
+      const injected =
+        (selected.context !== "" || selected.messages.length > 0) &&
+        (yield* input.inject({ messages: selected.messages, context: selected.context }));
       if (injected) {
         yield* persist("injected");
         return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };

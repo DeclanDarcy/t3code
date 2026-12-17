@@ -20,6 +20,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   ProjectId,
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
@@ -28,6 +29,7 @@ import {
   type OrchestrationV2TurnItem,
   OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
+import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -527,6 +529,7 @@ it.each([
 function makeLocalCommandHarness(input: {
   readonly text: string;
   readonly managed?: boolean;
+  readonly historyDriver?: "codex" | "claudeAgent" | "antigravity";
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
@@ -618,7 +621,8 @@ function makeLocalCommandHarness(input: {
   const providerThread: OrchestrationV2ThreadProjection["providerThreads"][number] = {
     id: providerThreadId,
     driver: ProviderDriverKind.make(
-      input.nativeGoals === undefined ? "codex" : (input.goalDriver ?? "opencode"),
+      input.historyDriver ??
+        (input.nativeGoals === undefined ? "codex" : (input.goalDriver ?? "opencode")),
     ),
     providerInstanceId: newInstanceId,
     providerSessionId: input.missingProviderSession === true ? null : providerSessionId,
@@ -1037,6 +1041,52 @@ function makeLocalCommandHarness(input: {
     };
   }
   const previousTurnId = ProviderTurnId.make("previous-provider-turn");
+  if (input.historyDriver) {
+    projection = {
+      ...projection,
+      contextHandoffs: [
+        {
+          id: ContextHandoffId.make("retry-history"),
+          threadId,
+          targetRunId: runId,
+          fromProviderThreadIds: [],
+          toProviderThreadId: providerThreadId,
+          coveredRunOrdinals: { from: 1, to: 1 },
+          strategy: "delta_since_target_last_seen",
+          status: "ready",
+          summaryMessageId: null,
+          summaryText: "stored summary",
+          history: {
+            coverage: "Covered app runs: 1-1. Recover with t3_thread_read.",
+            omittedItems: 1,
+            messages: [
+              {
+                role: "user" as const,
+                kind: "user_message",
+                text: "Earlier packet",
+                itemId: TurnItemId.make("u"),
+              },
+              {
+                role: "assistant" as const,
+                kind: "error",
+                text: "Orchestration launch check: policy_unset",
+                itemId: TurnItemId.make("e"),
+              },
+            ].map((item) => ({
+              ...item,
+              threadId,
+              runId: RunId.make("prior"),
+              providerThreadId: null,
+              status: "failed" as const,
+            })),
+          },
+          createdByProviderInstanceId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    };
+  }
   if (input.previousTurn !== undefined) {
     const previousRunId = RunId.make("previous-failed-run");
     const previousAttemptId = RunAttemptId.make("previous-failed-attempt");
@@ -1239,7 +1289,12 @@ function makeLocalCommandHarness(input: {
   const forkThread = vi.fn<ProviderAdapter.ProviderAdapterV2SessionRuntime["forkThread"]>(() =>
     Effect.succeed(sideChatThread),
   );
+  const injectHistory = vi.fn((_: ProviderAdapter.ProviderAdapterV2HistoricalContext) =>
+    Effect.succeed(true),
+  );
+  const startsNativeTurn = input.sideChat !== undefined || input.historyDriver !== undefined;
   const sideChatSession = {
+    ...(input.historyDriver === "codex" ? { injectHistory } : {}),
     driver: providerThread.driver,
     providerSession,
     ensureThread: () => Effect.succeed(sideChatThread),
@@ -1252,7 +1307,7 @@ function makeLocalCommandHarness(input: {
           startTurn(ProviderAdapter.resumeTurnInput(input)),
   };
   const open = vi.fn(() =>
-    input.sideChat !== undefined
+    startsNativeTurn
       ? Effect.succeed(sideChatSession as never)
       : input.interruptOpen === true
         ? Effect.interrupt
@@ -1288,7 +1343,7 @@ function makeLocalCommandHarness(input: {
       input: RunExecutionService.RunExecutionServiceV2StartRootRunInput,
     ) => Effect.Effect<void, RunExecutionService.RunExecutionServiceV2Error>
   >((runInput) =>
-    input.sideChat !== undefined
+    startsNativeTurn
       ? (runInput.resume
           ? runInput.session.resumeTurn!({
               ...runInput,
@@ -1502,7 +1557,7 @@ function makeLocalCommandHarness(input: {
           getThread,
           getRun,
           getTurnStartHistory: () =>
-            input.sideChat !== undefined || input.previousTurn !== undefined
+            startsNativeTurn || input.previousTurn !== undefined
               ? Effect.succeed([])
               : Effect.fail(
                   new ProjectionStore.ProjectionStoreReadError({
@@ -1562,6 +1617,7 @@ function makeLocalCommandHarness(input: {
     writeIfRunCurrent,
     startRootRun,
     startTurn,
+    injectHistory,
     forkThread,
     prepareProviderHandoff,
     interruptTurn,
@@ -2244,6 +2300,51 @@ effectIt.effect.each([true, false])(
       if (managed) expect(message?.text).toBe("packet");
       else expect(message?.text).toContain("[T3 Code:");
     }),
+);
+
+effectIt.effect.each(["codex", "claudeAgent"] as const)(
+  "F11 ProviderTurnStartService.start sends only historical items and provenance to managed %s",
+  (historyDriver) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({ text: "New packet", managed: true, historyDriver });
+      yield* harness.start;
+      const packet = harness.startTurn.mock.calls[0]?.[0].message.text;
+      const user =
+        "[Historical user; user_message; thread=thread-native-account-command; run=prior; item=u; provider-thread=none; status=failed]\nEarlier packet";
+      const error =
+        "[Historical assistant; error; thread=thread-native-account-command; run=prior; item=e; provider-thread=none; status=failed]\nOrchestration launch check: policy_unset";
+      if (historyDriver === "codex") {
+        expect(harness.injectHistory).toHaveBeenCalledTimes(1);
+        const history = harness.injectHistory.mock.calls[0]![0];
+        expect(historyResponseItems(history.messages, history.context)).toEqual([
+          { type: "message", role: "user", content: [{ type: "input_text", text: user }] },
+          { type: "message", role: "assistant", content: [{ type: "output_text", text: error }] },
+        ]);
+        expect(packet).toBe("New packet");
+      } else {
+        expect(packet).toBe([user, error, "New packet"].join("\n\n"));
+      }
+    }),
+);
+
+effectIt.effect.each([
+  { historyDriver: "codex", managed: false },
+  { historyDriver: "claudeAgent", managed: false },
+  { historyDriver: "antigravity", managed: true },
+] as const)("F11 ProviderTurnStartService.start retains stock framing for %j", (input) =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({ text: "New packet", ...input });
+    yield* harness.start;
+    const text =
+      input.historyDriver === "codex"
+        ? harness.injectHistory.mock.calls[0]![0].context
+        : harness.startTurn.mock.calls[0]![0].message.text;
+    expect(text).toContain(
+      "Context handoff (delta_since_target_last_seen):\nCovered app runs: 1-1. Recover with t3_thread_read.",
+    );
+    expect(text).toContain("Selected 2 intact items; omitted 1 item.");
+    if (input.historyDriver !== "codex") expect(text).toContain("User message:\nNew packet");
+  }),
 );
 
 effectIt.effect("sends new steering text when restarting a manual continuation", () =>

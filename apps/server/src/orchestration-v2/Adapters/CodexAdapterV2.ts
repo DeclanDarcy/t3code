@@ -1591,6 +1591,8 @@ interface ActiveCodexTurnContext {
   readonly fileChangeKindsByItem: Map<string, CodexFileChangeKinds>;
   readonly messagePhases: Map<string, "commentary" | "partial_answer" | "final_answer">;
   readonly asyncMessageIds: Set<string>;
+  // orchestration-bridge seam
+  repliedAsyncMessageIds?: Set<string>;
   readonly itemPositions: Map<
     string,
     { readonly ordinal: number; readonly startedAt: DateTime.Utc }
@@ -1912,6 +1914,8 @@ function codexThreadRuntimeParams(input: {
         "features.shell_tool": codex.shellTool,
         "agents.enabled": false,
         "tools.update_plan.enabled": false,
+        "tools.experimental_request_user_input.enabled": false,
+        include_collaboration_mode_instructions: false,
         project_doc_max_bytes: 0,
         skills: { config: input.launch.disabledSkills.map((name) => ({ name, enabled: false })) },
         ...roleMcpOverrides(server, input.mcpOverrideNames),
@@ -2661,20 +2665,32 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const readRoleConfig = Effect.fn("CodexAdapterV2.readRoleConfig")(function* (
           launch: RoleLaunch.CodexActivation,
         ) {
-          const { config } = yield* client
-            .request("config/read", { cwd: launch.cwd, includeLayers: false })
+          const { config, layers } = yield* client
+            .request("config/read", { cwd: launch.cwd, includeLayers: true })
             .pipe(
               withAppServerDeadline("config/read"),
               Effect.mapError(() => RoleLaunch.failure("Codex config unavailable")),
             );
-          const servers = config.mcp_servers;
-          if (servers === undefined) return { config, names: [] };
-          if (servers === null || typeof servers !== "object" || Array.isArray(servers))
-            return yield* RoleLaunch.failure("Codex config has an unreadable MCP table");
-          if (Object.hasOwn(servers, launch.server.name))
-            return yield* RoleLaunch.failure("Codex config defines the role server");
+          if (layers == null) return yield* RoleLaunch.failure("Codex config layers unavailable");
+          // A full-access start trusts the cwd, activating even disabled project layers.
+          const tables: unknown[] = [config.mcp_servers];
+          for (const layer of layers) {
+            const raw = layer.config;
+            if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+              return yield* RoleLaunch.failure("Codex config has an unreadable layer");
+            if (layer.name.type === "project" && Object.keys(raw).length > 0)
+              return yield* RoleLaunch.failure("Codex project config is not empty");
+            if ("mcp_servers" in raw) tables.push(raw.mcp_servers);
+          }
+          for (const table of tables) {
+            if (table === undefined) continue;
+            if (table === null || typeof table !== "object" || Array.isArray(table))
+              return yield* RoleLaunch.failure("Codex config has an unreadable MCP table");
+            if (Object.hasOwn(table, launch.server.name))
+              return yield* RoleLaunch.failure("Codex config defines the role server");
+          }
           const names: string[] = [];
-          for (const [name, server] of Object.entries(servers)) {
+          for (const [name, server] of Object.entries(config.mcp_servers ?? {})) {
             if (!name || server === null || typeof server !== "object" || Array.isArray(server))
               return yield* RoleLaunch.failure("Codex config has an unreadable MCP entry");
             names.push(name);
@@ -5857,6 +5873,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context !== undefined) {
               yield* completeProviderRetry(context, yield* DateTime.now);
+              // orchestration-bridge seam
+              // Buffered deltas can reach the user at terminal flush even if we ignore completion.
+              if (
+                context.asyncMessageIds.has(payload.itemId) &&
+                launches.get(context.input.threadId)
+              )
+                return;
             }
             yield* agentMessageDeltas.append({
               turnId: payload.turnId,
@@ -6536,7 +6559,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (payload.item.type === "agentMessage") {
               if (payload.item.phase != null)
                 context.messagePhases.set(payload.item.id, payload.item.phase);
-              if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
+              // orchestration-bridge seam
+              if (payload.item.delivery === "async") {
+                context.asyncMessageIds.add(payload.item.id);
+                if (launches.get(context.input.threadId)) return;
+              }
               if (payload.item.phase == null || payload.item.phase === "final_answer") {
                 context.retriedFinalAnswers?.delete(payload.item.id);
                 yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
@@ -6923,9 +6950,39 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
 
+            // orchestration-bridge seam
+            const launch = launches.get(context.input.threadId);
+            if (
+              launch &&
+              (payload.item.delivery === "async" || context.asyncMessageIds.has(payload.item.id))
+            ) {
+              if (
+                settled ||
+                context.capacityRetryPending ||
+                payload.item.questions?.length ||
+                context.providerThread.nativeThreadRef?.nativeId !== payload.threadId ||
+                context.repliedAsyncMessageIds?.has(payload.item.id)
+              )
+                return;
+              (context.repliedAsyncMessageIds ??= new Set()).add(payload.item.id);
+              // Async sends have no RPC reply id. Do not block the notification reader
+              // or retry on a later turn if Codex has already finished this one.
+              yield* client
+                .request("turn/steer", {
+                  threadId: payload.threadId,
+                  expectedTurnId: payload.turnId,
+                  input: [{ type: "text", text: launch.codex.requestUserInputReply }],
+                })
+                .pipe(
+                  withAppServerDeadline("turn/steer"),
+                  Effect.catch(() =>
+                    Effect.logWarning("Codex did not acknowledge the role's async reply."),
+                  ),
+                  Effect.forkIn(scope, { startImmediately: true }),
+                );
+              return;
+            }
             if (payload.item.delivery === "async" && payload.item.questions?.length) {
-              // orchestration-bridge seam
-              if (launches.get(context.input.threadId)) return;
               const artifacts = yield* buildUserInputRequestArtifacts({
                 context,
                 nativeItemId: payload.item.id,

@@ -1,6 +1,6 @@
 # Fork B5
 
-The original hand-in below describes `65e2ffb7d1`. [Fix round 1](#fix-round-1) records F1–F6; [Fix round 2](#fix-round-2) records the current F7–F9 changes and verification.
+The original hand-in below describes `65e2ffb7d1`. [Fix round 1](#fix-round-1) records F1–F6; [Fix round 2](#fix-round-2) records F7–F9. [Fix round 3](#fix-round-3) records F10–F13 and the live-trace rulings.
 
 Base verified: `o-fork-b5` at `06782639edf63f61b5bb1552d7a78918545689e8`.
 
@@ -923,3 +923,70 @@ Before replacing the original test's deletion sentinel with UTC timestamps, the 
 All 130 seam IDs checked against unique markers in nine files and the base diff; no new seam. At the implementation commit, `git diff --stat 06782639ed...HEAD`: 22 files, +4342/−386. Round 2 against `5899f9311b`: 5 files, +155/−54. `git status --porcelain --untracked-files=all` was empty. The following evidence commit changes only this hand-in.
 
 FORK-B5-FIX2-DONE 06fc7fecacdd7ea4a0578f23c0ae0b7c64d11a82
+
+## Fix round 3
+
+Completed on `o-fork-b5` at `d4e36220f4029bb94659426f65814d321dc99b8c`, including the F11 and E6 fixes at `e85825bc6b`. Fast-forwarded to local main `dd72ebb651` before edits; the tree matches `4fc94b4f90`. All questions in `C:\kernritsu\cca-scratch\o-fork-b5\QUESTIONS-FR3.md` were ruled. Live evidence below is the OPO's `b5-live/REPORT.md` and `b5-live/TRACE-REPORT.md` (Codex 0.177.4 with a scripted model). The builder ran only native testkits. No P9 change or claim of live requalification.
+
+### Findings and changes
+
+- **F10 / X6.** X6 used the same cwd twice. T10 showed that the effective view omits untrusted project config. Full-access start persists trust and activates the layer; T10b sees it even from a fresh process. B5.113 (`CodexAdapterV2.ts:2664`) now requests `includeLayers: true` at the admitted cwd. No nonempty project layer may pass, even disabled or containing no MCP table. Other layers and the effective config may not define the role server. Unrelated effective servers are still disabled. Refusals include `Codex project config is not empty`, `Codex config layers unavailable`, `Codex config has an unreadable layer`, and the existing `Codex config defines the role server` and unreadable-table checks, all with the `Orchestration launch check: ` prefix. Initialization can precede discovery; **no request after the discovery `config/read`** on refusal.
+- **F11 / X3.** The exact strategy header came from delivery, not the sender-note code. Delivery added stored coverage, then `selectHistory` added guidance and inline delivery added a user label. Under the OPO's scope addition, B5.93 and B5.131–134 (`ProviderTurnStartService.ts:1516,2344,2361,2766,2820`) pass the same framing decision through both fit checks and delivery. B5.135–140 (`ContextHandoffDelivery.ts:29,43,65,90,94,161`) and B5.141–145 (`handoffBudget.ts:210,231,255,289,301`) remove framing, empty context items and their budget reservations for managed Claude and Codex, not Neon. Historical text, item provenance, omission records and the attachment path stay. The four refused turns in X3 are real history: four user messages and four assistant error items with the refusal texts, not four new model requests. They are not filtered.
+- **F12 / X3.** The first Default settings echo is not model input (T12a). Plan does deliver mode text, and returning to Default adds a developer message (T12c). T12e3 removes both. B5.7 (`CodexAdapterV2.ts:1892,1918`) sets `include_collaboration_mode_instructions: false` on managed start, resume, fork and internal loads, leaving turn `collaborationMode` unchanged.
+- **F13 / X4–X5.** T13 showed that both async tools return accepted immediately, emitting async `agentMessage` notifications with no response ID. Only the nested Plan input tool issued `item/tool/requestUserInput`; B5.22 (`CodexAdapterV2.ts:7568`) still answers each native question ID with the launch-file text. B5.7 (:1917) sets `tools.experimental_request_user_input.enabled: false`, removing async input, the nested tool and deferred input text. It does not remove async sends. B5.146–147 (:5876,6562) keep managed async starts and deltas out of user events, including terminal flush. B5.15 and B5.148 (:6953,1594) suppress async completions and send one `turn/steer` per active send item, not per notification. The only input is the launch-file reply (`Nobody answers here. Use ask.` for the writer). The native thread must match, and `expectedTurnId` prevents steering a later turn. The request runs off the notification reader. No steer after settlement, for a question notification or for a duplicate. No retry or new turn on rejection. The trace did not test the steer itself; the native testkit records the outgoing RPC.
+
+### Initial verification at `e85825bc6b`
+
+Node 26.14.0, isolated offline testkit profile. `vp test run --no-cache --maxWorkers=1 --reporter=json`; wall seconds. Per-run pass/fail/filtered counts. Pinned comparisons used a scratch archive, verifying all 20 TypeScript changes from `06782639ed` to `4fc94b4f90` by blob, then restoring and verifying the original archive. Only the test under comparison was overlaid for the pinned regressions.
+
+| Entry or check | Result | Seconds | Exit |
+| --- | --- | ---: | ---: |
+| F11 `ProviderTurnStartService.test.ts:2306,2334` at 4fc | 3/2/60: extra native header and framed inline prompt; unmanaged and Neon controls green | 3.00 | 1 |
+| Same at head plus existing B5 turn-start cases | 7/0/58 | 2.98 | 0 |
+| Existing B5 turn-start cases at 4fc | 2/0/58 | 3.16 | 0 |
+| Handoff budget + service at 4fc / head | 24/0/0 each | 2.30 / 1.94 | 0 / 0 |
+| E6 `CodexAdapterV2.test.ts:1436,1691,1724` through openSession/startTurn at 4fc / head | 0/1/219 (streamed question published) → 1/0/219 | 8.63 / 6.92 | 1 / 0 |
+| Lint: bridge, provider-core, server | 1,793 files, 10 warnings outside edits, 0 errors | 6.72 | 0 |
+| Typechecks: bridge / provider-core / server including scripts | clean | 1.17 / 1.16 / 9.96 | 0 each |
+| Bridge | 18/0/0 | 24.21 | 0 |
+| Codex adapter | 220/0/0 | 8.72 | 0 |
+| Claude adapter | 346/2/0 | 28.33 | 1 |
+| Codex replay | 28/0/0 | 65.97 | 0 |
+| Neon including TF8 | 117/0/0 | 250.17 | 0 |
+
+The turn-start run was focused, not the full service suite. Codex adapter and replay ran again after the E6 edit (before it: 220/0/0 and 28/0/0, 18.76 and 120.82 s, exit 0). The other suites cover the F11 change. No fixture re-recording.
+
+Both Claude failures reproduced alone on head and 4fc, 0/1/347 and exit 1 each: original-directory fork saw `/workspace` instead of `C:\workspace` (32.74 / 6.29 s); model-version switch failed creating a symlink with Windows `EPERM` (3.82 / 3.55 s).
+
+Separate scratch E6 probes at that stage: two initial attempts lacking lifecycle timestamps failed to observe async classification (3.91 / 3.86 s, exit 1); excluded as malformed. With valid timestamps, a nonblocking request got its fixed reply and a plain async message emitted both message and turn-item updates (4.39 s, exit 0). Adding question deltas showed the leak at 4fc (4.00 s, exit 1); with the first E6 fix the same probe passed (3.76 s, exit 0). Each selected one adapter case, 219 filtered. Plain async sends still published at that stage, before the T13 ruling and final fix.
+
+At `e85825bc6b`, 147 B5 markers in ten files were verified against the base hunks; `git diff --stat 06782639ed...HEAD` totaled 23 files, +4616/−424. Round 3 against `dd72ebb651`: seven files, +295/−104. Clean porcelain status before the partial hand-in.
+
+### Verification after the OPO traces
+
+Same offline environment and wall-time convention as above. The pinned archive was checked and restored again. The final Codex test file alone was overlaid at `4fc94b4f90`: **0 passed / 8 failed / 220 filtered** (8.93 s, exit 1). All eight passed in the complete head run below. The testkit at `CodexAdapterV2.test.ts:977,1045` returns layers only when requested and records the native messages.
+
+| Entry and cases | At 4fc | At the fix |
+| --- | --- | --- |
+| F10 `ensureThread` (:1134), T10, hooks-only, other-layer collision and missing layers | Effective-only discovery proceeded to skills and start | Initialization, discovery with layers, specific refusal and nothing further |
+| F10 `ensureThread`, T10b trusted | Already refused the visible collision, but requested no layers | Layer-aware refusal before startup |
+| F12 and F13 `ensureThread`, `resumeThread`, `forkThread` (:1190), one test per key | Both keys absent on all loads | Both false on the three managed loads, absent on stock. No project and empty project allowed; unmanaged read keeps layers off |
+| F13 `startTurn` (:1232), T13 async start/completion | No steer | One exact fixed-reply steer for active send despite duplicate completion; late send after terminal issues nothing. Only the stock message appears in message and turn-item events. No UI request or new turn |
+
+| Check | Result | Seconds | Exit |
+| --- | --- | ---: | ---: |
+| Lint, three packages | 1,793 files, 0 errors and 10 warnings outside edits | 4.83 | 0 |
+| Typechecks: bridge / provider-core / server including scripts | clean | 1.36 / 1.84 / 10.79 | 0 each |
+| Bridge | 18/0/0 | 20.79 | 0 |
+| Codex adapter | 228/0/0 | 16.51 | 0 |
+| Claude adapter | 346/2/0 | 15.79 | 1 |
+| Codex replay | 28/0/0 | 68.43 | 0 |
+| Neon (TF8 file) | 117/0/0 | 523.77 | 0 |
+
+Both Claude failures were selected alone on head and at `4fc94b4f90`. Each run had 0/1/347, exit 1. The workspace-root fork returned `/workspace` instead of `C:\workspace` on both (4.05 / 3.90 s); the model-version switch encountered Windows symlink `EPERM` on both (3.35 / 3.07 s).
+
+Earlier runs: the eight regressions failed at base before and after accounting for initialization before discovery (5.71 / 6.81 s, exit 1). Focused config and combined Codex selections passed 10/0/218 and 9/0/219 (5.83 and 6.54 s, exit 0). Initial lint and full Codex passed (5.27 and 12.13 s). Server typecheck caught a test-fixture spread of an unknown value (TS2698, 11.18 s, exit 2); comparing the request flag to `true` fixed it. The final runs above include the correction.
+
+All 148 B5 markers in ten files verified against their source and original base hunks. At the final implementation commit, `git diff --stat 06782639ed...HEAD`: 23 files, +4903/−424; against `dd72ebb651`: eight files, +609/−131. `git status --porcelain --untracked-files=all` empty. No re-recording or changes to Neon expectations.
+
+FORK-B5-FIX3-DONE d4e36220f4029bb94659426f65814d321dc99b8c
