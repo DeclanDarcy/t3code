@@ -133,56 +133,58 @@ Line numbers point to the marker. Base lines are the corresponding upstream loca
 
 Base: `06782639ed`. Current lines point to the marker.
 
+Codex launch file v1 `sandboxMode`, `writableRoots` and `networkAccess` are validated but **not applied: owner full-access decision 2026-12-17**. Managed Codex threads and turns always request full access and approval policy `never`. No Windows sandbox configuration or setup RPC.
+
 ### `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`
 
 - B5.1 — :1 (base :1) Bind live projection and bridge admission.
 - B5.2 — :1016 (base :1013) Carry admitted role to turn encoder.
-- B5.3 — :1034 (base :1029) Never merge runtime overrides or extra roots into role turns.
-- B5.4 — :1091 (base :1085) No T3 turn append for roles.
-- B5.5 — :1839 (base :1832) Pass activation and load kind to the thread encoder.
-- B5.6 — :1851 (base :1839) Expose role sandbox and approval policy on thread RPCs.
-- B5.7 — :1860 (base :1843) Apply role-only server, instructions, switches, mode and roots.
-- B5.8 — :2408 (base :2353) Capture the same admission service on managed and existing Codex.
-- B5.9 — :2446 (base :2384) Check before client open and bind each app thread independently.
-- B5.10 — :2612 (base :2544) Disable all discovered skills in the role config.
-- B5.11 — :2946 (base :2853) Resolve inbound requests by native thread, not shared process.
-- B5.12 — :4389 (base :4272) Never incidentally resume a child for a multi-agent-disabled role.
-- B5.13 — :4597 (base :4484) Identify role text without changing restart messages.
-- B5.14 — :4602 (base :4488) Leave role packet text unchanged.
-- B5.15 — :6870 (base :6747) Suppress async questions.
-- B5.16 — :6973 (base :6848) Deny the native approval before interactive or automatic handling.
-- B5.17 — :7058 (base :6931) Deny the native approval before interactive or automatic handling.
-- B5.18 — :7133 (base :7004) Deny the native approval before interactive or automatic handling.
-- B5.19 — :7197 (base :7066) Deny the native approval before interactive or automatic handling.
-- B5.20 — :7306 (base :7173) Deny the native approval before interactive or automatic handling.
-- B5.21 — :7382 (base :7247) Deny the native approval before interactive or automatic handling.
-- B5.22 — :7453 (base :7316) Answer each native question ID without UI.
-- B5.23 — :8790 (base :8642) Recheck internal and capacity-retry turns.
-- B5.24 — :8824 (base :8674) Constrain internal MCP-triggered reload.
-- B5.25 — :8835 (base :8682) Apply checked permissions to each native turn.
-- B5.26 — :9229 (base :9074) Recheck before even the first incidental request.
-- B5.27 — :9237 (base :9079) Disable skills for on-demand loads.
-- B5.28 — :9240 (base :9080) Use checked on-demand config.
-- B5.29 — :9245 (base :9084) Constrain MCP on-demand load.
+- B5.3 — :1034 (base :1029) Full access and never for role turns regardless of runtime mode, overrides or extra roots.
+- B5.4 — :1095 (base :1085) No T3 turn append for roles.
+- B5.5 — :1843 (base :1832) Pass the admitted role to the thread encoder, including reloads.
+- B5.6 — :1854 (base :1839) Expose role sandbox and approval policy on thread RPCs.
+- B5.7 — :1863 (base :1843) Apply role-only server, text and switches; full access and never on every thread RPC.
+- B5.8 — :2410 (base :2353) Capture the same admission service on managed and existing Codex.
+- B5.9 — :2448 (base :2384) Check before client open and bind each app thread independently.
+- B5.10 — :2614 (base :2544) Disable all discovered skills in the role config.
+- B5.11 — :2948 (base :2853) Resolve inbound requests by native thread, not shared process.
+- B5.12 — :4391 (base :4272) Never incidentally resume a child for a multi-agent-disabled role.
+- B5.13 — :4599 (base :4484) Identify role text without changing restart messages.
+- B5.14 — :4604 (base :4488) Leave role packet text unchanged.
+- B5.15 — :6872 (base :6747) Suppress async questions.
+- B5.16 — :6975 (base :6848) Deny the native approval before interactive or automatic handling.
+- B5.17 — :7060 (base :6931) Deny the native approval before interactive or automatic handling.
+- B5.18 — :7135 (base :7004) Deny the native approval before interactive or automatic handling.
+- B5.19 — :7199 (base :7066) Deny the native approval before interactive or automatic handling.
+- B5.20 — :7308 (base :7173) Deny the native approval before interactive or automatic handling.
+- B5.21 — :7384 (base :7247) Deny the native approval before interactive or automatic handling.
+- B5.22 — :7455 (base :7316) Answer each native question ID without UI.
+- B5.23 — :8792 (base :8642) Recheck internal and capacity-retry turns.
+- B5.24 — :8826 (base :8674) Constrain internal MCP-triggered reload.
+- B5.25 — :8836 (base :8682) Apply checked permissions to each native turn.
+- B5.26 — :9230 (base :9074) Recheck before even the first incidental request.
+- B5.27 — :9238 (base :9079) Disable skills for on-demand loads.
+- B5.28 — :9241 (base :9080) Use checked on-demand config.
+- B5.29 — :9246 (base :9084) Constrain MCP on-demand load.
 - B5.30 — :9257 (base :9093) Finish the incidental admission scope.
 - B5.31 — :9362 (base :9195) Expose the guard for live manager paths.
 - B5.32 — :9422 (base :9254) Guard ensure before initialization and config discovery.
 - B5.33 — :9435 (base :9267) Apply checked start permissions.
 - B5.34 — :9486 (base :9313) Admit the actual resume target.
 - B5.35 — :9495 (base :9318) Constrain explicit loads.
-- B5.36 — :9515 (base :9335) Prevent restart defaults overriding the load sandbox.
-- B5.37 — :9594 (base :9412) Check compaction turn.
-- B5.38 — :9627 (base :9443) Check before injecting history.
-- B5.39 — :9678 (base :9492) Check before goal, rename or other requests.
-- B5.40 — :9732 (base :9542) Keep undelivered handoffs on local admission failure.
-- B5.41 — :9741 (base :9549) Check live steering.
-- B5.42 — :9771 (base :9577) Omit T3 context on role steer.
-- B5.43 — :10565 (base :10370) Check snapshot reads.
-- B5.44 — :10601 (base :10404) Admit rollback before inspecting native history.
-- B5.45 — :10746 (base :10547) Constrain rollback reload.
-- B5.46 — :10794 (base :10592) Refuse tagged sources; validate Codex target before any request.
-- B5.47 — :10808 (base :10600) Use only the target file for a native fork.
-- B5.48 — :10849 (base :10639) Route fork approval traffic by new native ID.
+- B5.36 — :9514 (base :9335) Prevent restart defaults from replacing full access or never.
+- B5.37 — :9593 (base :9412) Check compaction turn.
+- B5.38 — :9626 (base :9443) Check before injecting history.
+- B5.39 — :9677 (base :9492) Check before goal, rename or other requests.
+- B5.40 — :9731 (base :9542) Keep undelivered handoffs on local admission failure.
+- B5.41 — :9740 (base :9549) Check live steering.
+- B5.42 — :9770 (base :9577) Omit T3 context on role steer.
+- B5.43 — :10564 (base :10370) Check snapshot reads.
+- B5.44 — :10600 (base :10404) Admit rollback before inspecting native history.
+- B5.45 — :10745 (base :10547) Constrain rollback reload.
+- B5.46 — :10792 (base :10592) Refuse tagged sources; validate Codex target before any request.
+- B5.47 — :10806 (base :10600) Use only the target file for a native fork.
+- B5.48 — :10847 (base :10639) Route fork approval traffic by new native ID.
 
 ### `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`
 

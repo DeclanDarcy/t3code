@@ -1033,7 +1033,11 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
   }) {
     // orchestration-bridge seam
     const { approvalPolicy, approvalsReviewer, sandboxPolicy } = input.launch
-      ? RoleLaunch.permissions(input.launch.codex)
+      ? ({
+          approvalPolicy: "never",
+          approvalsReviewer: "user",
+          sandboxPolicy: { type: "dangerFullAccess" },
+        } as const)
       : yield* codexTurnPermissions(input.runtimePolicy);
     const selectedEffort = codexReasoningEffort(input.models ?? [], input.modelSelection);
     const effort =
@@ -1840,7 +1844,6 @@ function codexThreadRuntimeParams(input: {
   readonly launch?:
     | (RoleLaunch.CodexActivation & { readonly disabledSkills: readonly string[] })
     | undefined;
-  readonly resume?: boolean;
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly stdioMcpServers?: ReadonlyArray<string>;
@@ -1849,7 +1852,7 @@ function codexThreadRuntimeParams(input: {
   readonly reasoningEffort?: string | undefined;
 }): {
   // orchestration-bridge seam
-  readonly sandbox?: "read-only" | "workspace-write";
+  readonly sandbox?: "danger-full-access";
   readonly approvalPolicy?: "never";
   readonly developerInstructions?: string;
   readonly baseInstructions?: string;
@@ -1860,9 +1863,9 @@ function codexThreadRuntimeParams(input: {
   // orchestration-bridge seam
   if (input.launch) {
     const { codex, server, cwd } = input.launch;
-    const { config, ...permissions } = RoleLaunch.threadPermissions(codex, input.resume === true);
     return {
-      ...permissions,
+      approvalPolicy: "never",
+      sandbox: "danger-full-access",
       cwd,
       developerInstructions: codex.developerInstructions,
       baseInstructions: codex.baseInstructions,
@@ -1871,7 +1874,6 @@ function codexThreadRuntimeParams(input: {
         ...(input.reasoningEffort === undefined
           ? {}
           : { model_reasoning_effort: input.reasoningEffort }),
-        ...config,
         web_search: "disabled",
         "features.multi_agent": false,
         "features.multi_agent_v2": false,
@@ -8823,7 +8825,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...codexThreadRuntimeParams({
                   // orchestration-bridge seam
                   launch: yield* withSkillsDisabled(launch),
-                  resume: true,
                   threadId: turnInput.threadId,
                   mcpSession,
                   stdioMcpServers,
@@ -9244,7 +9245,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         ...codexThreadRuntimeParams({
                           // orchestration-bridge seam
                           launch: admitted,
-                          resume: true,
                           threadId: providerThread.appThreadId,
                           mcpSession,
                           stdioMcpServers,
@@ -9494,7 +9494,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...codexThreadRuntimeParams({
                   // orchestration-bridge seam
                   launch: yield* withSkillsDisabled(launch),
-                  resume: true,
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   stdioMcpServers,
@@ -10745,7 +10744,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...codexThreadRuntimeParams({
                     // orchestration-bridge seam
                     launch: yield* withSkillsDisabled(launch),
-                    resume: true,
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     stdioMcpServers,

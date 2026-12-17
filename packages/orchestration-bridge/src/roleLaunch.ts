@@ -79,7 +79,6 @@ const claude = Schema.Struct({
 const decode = Schema.decodeUnknownResult(Schema.Union([codex, claude]), {
   onExcessProperty: "error",
 });
-export type Codex = (typeof codex.Type)["codex"];
 
 const digest = (data: string | Uint8Array) =>
   NodeCrypto.createHash("sha256").update(data).digest("hex");
@@ -366,36 +365,6 @@ export function session<P extends Activation["provider"]>(
     return current;
   });
   return { check, get: (id: ThreadId) => bindings.get(id) };
-}
-
-export function permissions(values: Codex) {
-  return {
-    approvalPolicy: "never",
-    approvalsReviewer: "user",
-    sandboxPolicy:
-      values.sandboxMode === "read-only"
-        ? { type: "readOnly", networkAccess: false }
-        : {
-            type: "workspaceWrite",
-            writableRoots: values.writableRoots,
-            networkAccess: false,
-            excludeTmpdirEnvVar: true,
-            excludeSlashTmp: true,
-          },
-  } as const;
-}
-
-export function threadPermissions(values: Codex, resume: boolean) {
-  return {
-    approvalPolicy: "never",
-    sandbox: resume ? "read-only" : values.sandboxMode,
-    config: {
-      "sandbox_workspace_write.writable_roots": resume ? [] : [...values.writableRoots],
-      "sandbox_workspace_write.network_access": false,
-      "sandbox_workspace_write.exclude_tmpdir_env_var": true,
-      "sandbox_workspace_write.exclude_slash_tmp": true,
-    },
-  } as const;
 }
 
 // The manager can reuse an open runtime or an already loaded thread without

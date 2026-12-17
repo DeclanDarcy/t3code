@@ -944,6 +944,11 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
         const two = yield* fixture.launch("two");
         const stock = yield* fixture.launch("stock");
         fixture.tags.set(stock.threadId, []);
+        const nativeIds = new Map([
+          [one.cwd, "native-one"],
+          [two.cwd, "native-two"],
+          [stock.cwd, "native-stock"],
+        ]);
         const reply = "Nobody answers here. Use ask.";
         const report = "Nobody answers here. Put your question in your report or decision.";
         const codex = {
@@ -994,12 +999,7 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
                   }
                   calls.push(frame);
                   if (frame.id === undefined) return;
-                  const id =
-                    frame.params.cwd === two.cwd
-                      ? "native-two"
-                      : frame.params.cwd === stock.cwd
-                        ? "native-stock"
-                        : "native-one";
+                  const id = nativeIds.get(String(frame.params.cwd)) ?? "native-one";
                   const method = frame.method === "thread/fork" ? "thread/start" : frame.method;
                   const entry = codexReplayPreamble({
                     nativeThreadId: id,
@@ -1057,9 +1057,10 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
         const policy = (cwd: string) => ({
           ...CODEX_TEST_RUNTIME_POLICY,
           cwd,
+          runtimeMode: cwd === two.cwd ? ("approval-required" as const) : ("full-access" as const),
           workspace: { folders: [], extraRoots: [two.cwd] },
           approvalPolicy: "on-request",
-          sandboxPolicy: { type: "dangerFullAccess" },
+          sandboxPolicy: { type: "readOnly" },
         });
         const start = (thread: typeof one) => ({
           threadId: thread.threadId,
@@ -1201,24 +1202,15 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
         const second = yield* runtime.forkThread(fromStock);
         const request = (method: string) =>
           calls.filter((call) => call.method === method).at(-1)!.params;
-        assert.equal(request("thread/start").sandbox, "workspace-write");
-        assert.equal(request("thread/start").approvalPolicy, "never");
-        assert.include(request("thread/start").config, {
-          "sandbox_workspace_write.network_access": false,
-          "sandbox_workspace_write.exclude_tmpdir_env_var": true,
-          "sandbox_workspace_write.exclude_slash_tmp": true,
-        });
-        assert.equal(request("thread/fork").sandbox, "read-only");
-        assert.equal(request("thread/fork").approvalPolicy, "never");
         yield* runtime.resumeThread({
           ...start(one),
           providerThread: first,
           restartContinuationRunId: RunId.make("restart"),
         });
-        assert.equal(request("thread/resume").sandbox, "read-only");
-        assert.equal(request("thread/resume").approvalPolicy, "never");
         for (const method of ["thread/start", "thread/resume", "thread/fork"]) {
           const params = request(method);
+          assert.equal(params.sandbox, "danger-full-access");
+          assert.equal(params.approvalPolicy, "never");
           const { threadId } = method === "thread/fork" ? two : one;
           assert.equal(
             params.developerInstructions,
@@ -1226,6 +1218,7 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           );
           assert.equal(params.baseInstructions, codex.baseInstructions);
           const config = params.config as Record<string, unknown>;
+          assert.isFalse(Object.keys(config).some((key) => /sandbox|^windows(?:\.|$)/i.test(key)));
           assert.deepEqual(config.skills, { config: [{ name: "sentinel", enabled: false }] });
           assert.include(config, {
             web_search: "disabled",
@@ -1263,20 +1256,23 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
           ...start(thread),
         });
         yield* runtime.startTurn(turn(one, first));
-        assert.equal(request("turn/start").approvalPolicy, "never");
-        assert.isUndefined(request("turn/start").additionalContext);
-        assert.deepEqual(request("turn/start").sandboxPolicy, {
-          type: "workspaceWrite",
-          networkAccess: false,
-          writableRoots: [one.cwd],
-          excludeTmpdirEnvVar: true,
-          excludeSlashTmp: true,
-        });
         yield* runtime.startTurn(turn(two, second));
-        assert.deepEqual(request("turn/start").sandboxPolicy, {
-          type: "readOnly",
-          networkAccess: false,
-        });
+        for (const runtimeMode of ["auto", "auto-accept-edits"] as const) {
+          const thread = yield* fixture.launch(runtimeMode);
+          nativeIds.set(thread.cwd, "native-" + runtimeMode);
+          yield* thread.write({ ...other, ...thread.common });
+          const runtimePolicy = { ...policy(thread.cwd), runtimeMode };
+          const providerThread = yield* runtime.ensureThread({ ...start(thread), runtimePolicy });
+          yield* runtime.startTurn({ ...turn(thread, providerThread), runtimePolicy });
+        }
+        const turns = calls.filter((call) => call.method === "turn/start");
+        assert.lengthOf(turns, 4);
+        for (const { params } of turns) {
+          assert.equal(params.approvalPolicy, "never");
+          assert.deepEqual(params.sandboxPolicy, { type: "dangerFullAccess" });
+          assert.isUndefined(params.additionalContext);
+        }
+        assert.isFalse(calls.some(({ method }) => method.startsWith("windowsSandbox/")));
         const common = {
           threadId: "native-one",
           turnId: "turn-native-one",
