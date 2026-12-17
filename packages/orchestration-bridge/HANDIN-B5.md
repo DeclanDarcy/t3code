@@ -10,6 +10,25 @@ Unverified at commit: the offline seed marker was not yet present. Not a qualifi
 
 ## Questions
 
+### [scope] May B5 wire the existing projection store into the replay harness's handoff service?
+
+At `b73926045551114a22c7a21396adfb5dd307fb8e`, `b5-design/BRIEF.md:117` (E4) requires the **destination** role through `ContextHandoffService` to `historicalMessage` for portable and recovery history. `apps/server/src/orchestration-v2/Orchestrator.ts:3192,3239,7543,9332,9921–9936,10048,10090,10199–10214` prepares histories at dispatch, before the turn worker. The portable fork inputs include the destination ID and the **source** runs and items, not destination tags. A check in `ProviderTurnStartService.ts` alone misses histories already rendered there. `ContextHandoffService.ts:380–399,434–443,512–521,596–606` looks up the destination via `ProjectionStoreV2`. Its default layer (:695–699) supplies `ProjectionStore.layer`, which requires SQL and Digest (`ProjectionStore.ts:2611–2617`).
+
+At base `06782639ed` and this revision, `apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts:373–389` constructs `layerStores` with the replay database, crypto and the optional projection wrapper. Its separate handoff layer (:438–440) only provides the ID allocator. Merging stores and the handoff layer as siblings (:490–493,566–567) does not supply SQL to the latter. E11 (`BRIEF.md:124,155`) is blocked: server typecheck exits 2 at :641 and :665 (TS2375, TS377034: missing SqlClient).
+
+At head, the isolated native replay `testkit/CodexReplayFixtures.integration.test.ts:55` (“records prompt delivery after Stop (received: true)”) fails with `Service not found: effect/sql/SqlClient` before the recorded scenario runs (1 failed, 27 filtered, 21.07 s, exit 1).
+
+- Allow an edit to `apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts:438–440` to use `ContextHandoffService.layerFromProjection` with the existing `layerStores` and `IdAllocator.layer`. This uses the harness's own projection, including any wrapper. No replay expectation changes. The filename is not a `*.testkit.ts` or `*.test.ts` under `BRIEF.md:102–110`.
+- Alternatively, allow `apps/server/src/orchestration-v2/Orchestrator.ts` to pass destination role information into the handoff calls above. The turn worker's separate recovery calls (`ProviderTurnStartService.ts:1760,1813,2065`) would also pass it. That changes the handoff inputs instead of its layer dependencies. The orchestrator is not listed either.
+- Treating an unavailable store as an untagged destination would not distinguish the managed and untagged histories required by E2/E4. A production hook just for tests is excluded by `BRIEF.md:145–146`.
+
+**Status at this question, not a final hand-in.** The seed arrived. The frozen offline install at head used the seeded store with zero downloads (535.30 s, exit 0). The original P-1/P-2 candidate predates the type and native-test corrections; `b739260455` is the corrected implementation tested here. No live probes run by the builder.
+
+- Touched-package lint: 1,793 files, 10 warnings outside the changed files, 0 errors, 5.1 s, exit 0. Typechecks: bridge 2.21 s and provider-core 2.40 s exit 0; server 15.48 s exit 2 as above.
+- Focused adapter, turn start, steer, history and TF8 (both directions) rerun: 6 files, 15 passed, 726 filtered, 71.52 s, exit 0. The TF8 file differs from base by six added lines only.
+- Head bridge: 6 files, 18 passed, 5.51 s wall, exit 0. Head provider-core: 22 files, 105 passed, 33 skipped, 1 failed, 3.82 s wall, exit 1. The failure at `packages/provider-core/src/server/instanceEnvironment.test.ts:134` also fails alone at head (1.16 s, exit 1): the native Windows home path uses backslashes; the assertion expects forward slashes.
+- The pinned base archive's separate frozen offline install and queued base suites were still pending when this question was prepared (command session 4199; reports under `D:\fork-build\b5`). No baseline result, isolated base comparison, full server head suite or E11 pass claimed. Neither off-list file changed. Stopping under `BRIEF.md:157–162`.
+
 ### Settled TF8 scope question (`fd4f7bc13c`)
 
 **Answer and change.** “OPO ruling on the builder's TF8 fork question” in `b5-design/DECISIONS.md`, items 1–3: Claude and Codex destinations refuse any current `orchestration-role:*` source, independently of its provider, policy, general tag, prior run or target tags. Antigravity destinations remain outside B5. The only change in `apps/server/src/provider/Drivers/Neon.test.ts` is the Codex-destination expectation at base :2009. For the TF8 rows with a role tag it checks one failed attempt, the launch refusal, no target open, no delivered history and no target turn. The general-tag-only control and the Antigravity cases keep their original expectations.
