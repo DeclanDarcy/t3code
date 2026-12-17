@@ -266,6 +266,10 @@ Base: `06782639ed`. Current lines point to the marker.
 - B5.108 — :453 (base :451) Select the steer destination, not the sender.
 - B5.109 — :475 (base :467) Omit the sender note only for roles.
 
+### `apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts`
+
+- B5.110 — :438 (base :438–440) Supply the replay projection, including its wrapper, and ID allocator to the handoff service.
+
 ### Earlier marker moves (base → current)
 
 - `apps/server/src/orchestration-v2/ProviderSessionManager.ts`: 516 → 518, 530 → 532, 586 → 589, 625 → 631, 632 → 638.
