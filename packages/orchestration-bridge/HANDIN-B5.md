@@ -10,7 +10,11 @@ Unverified at commit: the offline seed marker was not yet present. Not a qualifi
 
 ## Questions
 
-### [scope] May B5 wire the existing projection store into the replay harness's handoff service?
+### Settled replay-harness scope question (`c6a4bec9d8`)
+
+**Answer and change.** DEC-B5 “OPO ruling on the builder's replay-harness scope question”, including the correction on recording scripts: `f07151278d` changes only the handoff construction at base `apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts:438–440` (B5.110). It supplies the existing, optionally wrapped replay projection and the ID allocator to `layerFromProjection`. No orchestrator edit, missing-store fallback, script edit, re-recording or expectation change. The harness's fixture helper and four recording scripts compile under the server typecheck. The previously failing Codex Stop/received=true case passed alone on base and head (26.92 s and 8.41 s, 1 passed and 27 filtered each, exit 0). The failed intermediate result below predates that change.
+
+**Original [scope] question:** May B5 wire the existing projection store into the replay harness's handoff service?
 
 At `b73926045551114a22c7a21396adfb5dd307fb8e`, `b5-design/BRIEF.md:117` (E4) requires the **destination** role through `ContextHandoffService` to `historicalMessage` for portable and recovery history. `apps/server/src/orchestration-v2/Orchestrator.ts:3192,3239,7543,9332,9921–9936,10048,10090,10199–10214` prepares histories at dispatch, before the turn worker. The portable fork inputs include the destination ID and the **source** runs and items, not destination tags. A check in `ProviderTurnStartService.ts` alone misses histories already rendered there. `ContextHandoffService.ts:380–399,434–443,512–521,596–606` looks up the destination via `ProjectionStoreV2`. Its default layer (:695–699) supplies `ProjectionStore.layer`, which requires SQL and Digest (`ProjectionStore.ts:2611–2617`).
 

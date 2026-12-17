@@ -2755,7 +2755,7 @@ it.effect(
 );
 
 it.effect(
-  "G6/G7/G8/G9: ProviderSessionManagerV2 and gateway policy enforce Orchestration MCP server entitlement on both resolution paths while preserving non-Orchestration servers",
+  "G6/G7/G8/G9: gateway entitlement and ProviderSessionManagerV2 role-only Codex sessions on both resolution paths",
   () =>
     Effect.gen(function* () {
       const httpServer = (url: string, enabled: boolean) => ({
@@ -2787,6 +2787,7 @@ it.effect(
         readonly mcpServers: ServerSettingsType["mcpServers"];
         readonly projectExists?: boolean;
         readonly expectedServers: ReadonlyArray<string>;
+        readonly expectedSessionServers?: ReadonlyArray<string>;
         readonly expectedDropped: ReadonlyArray<string>;
       }) =>
         Effect.gen(function* () {
@@ -2814,7 +2815,11 @@ it.effect(
           );
 
           const resolvedNames = (captured?.tools?.servers ?? []).map((server) => server.name);
-          assert.deepEqual(resolvedNames, [...scenario.expectedServers], scenario.name);
+          assert.deepEqual(
+            resolvedNames,
+            [...(scenario.expectedSessionServers ?? scenario.expectedServers)],
+            scenario.name,
+          );
           for (const droppedName of scenario.expectedDropped) {
             assert.isTrue(
               warnings.some(
@@ -2824,7 +2829,7 @@ it.effect(
             );
           }
 
-          // G9: gateway policy matches session resolution identically and logs nothing.
+          // G9 checks upstream eligibility; a managed Codex session exposes only its role server.
           const gatewayLogs: Array<unknown> = [];
           const gatewayLogger = Logger.make((entry) => {
             gatewayLogs.push(entry);
@@ -2894,6 +2899,7 @@ it.effect(
         tags: ["orchestration", "orchestration-role:owner"],
         mcpServers: globalOwnerServers,
         expectedServers: ["alpha-tool", "zeta-tool"],
+        expectedSessionServers: [],
         expectedDropped: ["orchestration-owner", "orchestration-foo"],
       });
 
@@ -2905,6 +2911,7 @@ it.effect(
         tags: ["orchestration", "orchestration-role:implementer"],
         mcpServers: globalRoleServers,
         expectedServers: ["alpha-tool", "orchestration-implementer", "zeta-tool"],
+        expectedSessionServers: ["orchestration-implementer"],
         expectedDropped: ["orchestration-watcher", "orchestration-foo"],
       });
       yield* checkScenario({
@@ -2914,6 +2921,7 @@ it.effect(
         tags: ["orchestration", "orchestration-role:implementer", "orchestration-role:watcher"],
         mcpServers: globalRoleServers,
         expectedServers: ["alpha-tool", "zeta-tool"],
+        expectedSessionServers: [],
         expectedDropped: [
           "orchestration-implementer",
           "orchestration-watcher",
@@ -2927,6 +2935,7 @@ it.effect(
         tags: ["orchestration"],
         mcpServers: globalRoleServers,
         expectedServers: ["alpha-tool", "zeta-tool"],
+        expectedSessionServers: [],
         expectedDropped: [
           "orchestration-implementer",
           "orchestration-watcher",
