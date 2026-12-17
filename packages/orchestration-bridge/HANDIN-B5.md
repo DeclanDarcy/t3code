@@ -1,6 +1,6 @@
 # Fork B5
 
-The original hand-in below describes `65e2ffb7d1`. [Fix round 1](#fix-round-1) records F1–F6; [Fix round 2](#fix-round-2) records F7–F9. [Fix round 3](#fix-round-3) records F10–F13 and the live-trace rulings.
+The original hand-in below describes `65e2ffb7d1`. [Fix round 1](#fix-round-1) records F1–F6; [Fix round 2](#fix-round-2) records F7–F9. [Fix round 3](#fix-round-3) records F10–F13 and the live-trace rulings. [Fix round 4](#fix-round-4) records F14–F15 and the full turn-start result.
 
 Base verified: `o-fork-b5` at `06782639edf63f61b5bb1552d7a78918545689e8`.
 
@@ -990,3 +990,53 @@ Earlier runs: the eight regressions failed at base before and after accounting f
 All 148 B5 markers in ten files verified against their source and original base hunks. At the final implementation commit, `git diff --stat 06782639ed...HEAD`: 23 files, +4903/−424; against `dd72ebb651`: eight files, +609/−131. `git status --porcelain --untracked-files=all` empty. No re-recording or changes to Neon expectations.
 
 FORK-B5-FIX3-DONE d4e36220f4029bb94659426f65814d321dc99b8c
+
+## Fix round 4
+
+Implementation `3e83d961a147c0a09b0b55dfd876533cd68f6902` on `o-fork-b5`, fast-forwarded first to `d1ae625124` (same tree as `7cc9778c83`). The preceding sections record earlier snapshots. The red runs below used this unchanged production tree with the new assertions only.
+
+### Changes and entry points
+
+- **F14 / RQ1.** Without a label the current packet followed an arbitrary last history item, including a refusal, separated only by blank lines. The formatter at `handoffBudget.ts:201` supports historical items only. Under the OPO ruling in `o-fork-b5/QUESTIONS-FR4.md`, B5.134 (`ProviderTurnStartService.ts:2820`) uses exactly `history\n\n[Current user; user_message]\npacket` for managed Claude with inline history. The label carries no IDs or instructions. No SDK block split. No history means no change. The Codex injection path, Neon and stock framing are unchanged. Tests at `ProviderTurnStartService.test.ts:2307,2332` exercise the first prompt and the no-history control.
+- **F15 / RQ2.** A managed item starting with null delivery was tracked as a possible final answer. Its deltas entered the coalescer, then an async completion skipped normal completion and left the buffer for terminal flush. B5.15 (`Adapters/CodexAdapterV2.ts:6953`) records the async ID and completes only that buffer with an explicit empty replacement and emission disabled before any early return or steer. The former final-answer ID is removed; B5.149–150 (:7035,7061) share the same per-item cleanup with the existing stock paths. This discards buffered data; it cannot retract a delta already published before Codex identified the item as async. T13 observed async classification at start on 0.177.4; the late-classification case is synthetic.
+- **F15 test.** `CodexAdapterV2.test.ts:1231,1331` uses `startTurn`, null delivery at start, a delta and an async completion. The extra managed message at base was `active` beside `stock`. At head only the stock message and its async assistant item appear. The one turn-fenced fixed-reply steer remains; no extra steer on a duplicate or late send, no new turn or user-input request.
+
+### Verification
+
+Windows, Node 26.14.0, existing offline install, isolated synthetic profile. `vp test run --maxWorkers=1 --no-cache --reporter=json`. Counts are passed / failed / skipped or filtered, times wall seconds.
+
+| Check | Result | Seconds | Exit |
+| --- | --- | ---: | ---: |
+| F11/F14 selection before → after | 5/1/60 → 6/0/60; only managed Claude with history was red | 4.70 / 3.44 | 1 / 0 |
+| F13/F15 selection before → after | 1/1/227 → 2/0/227; only late async classification was red | 5.18 / 4.25 | 1 / 0 |
+| Lint, three packages | 1,793 files, 0 errors, 10 warnings outside changes | 7.85 | 0 |
+| Typechecks: bridge / provider-core / server including scripts | clean | 1.33 / 2.31 / 13.21 | 0 each |
+| Bridge | 18/0/0 | 24.06 | 0 |
+| Handoff budget and service | 24/0/0 | 2.67 | 0 |
+| Codex adapter | 229/0/0 | 42.85 | 0 |
+| Claude adapter | 346/2/0 | 21.68 | 1 |
+| Codex replay | 28/0/0 | 175.95 | 0 |
+| Neon (TF8 file) | 117/0/0 | 514.03 | 0 |
+| **Full ProviderTurnStartService.test.ts (RQ3)** | **59/7/0** | **381.07** | **1** |
+
+Both Claude failures repeated alone at head and `4fc94b4f90` (0/1/347, exit 1 each). Original-directory fork: received `/workspace`, expected `C:\workspace` (4.52 / 5.30 s). Version change: Windows symlink `EPERM` (4.08 / 3.66 s).
+
+### RQ3 — individual reruns
+
+Each failed title was selected by itself in a separate single-worker run per revision, with head and base in separate directories. The comparison archive's 20 changed TypeScript paths relative to `06782639ed` were verified by Git blob against `4fc94b4f90`. These are new runs, not the re-checker's counts.
+
+All seven failed alone on both revisions, with the same isolated symptoms (head 0/1/65, base 0/1/59; exit 1 each). The underlying causes are unknown. The comparison archive was restored and verified after the runs.
+
+| Turn-start case | Head (s) | Base (s) | Observed in isolation |
+| --- | ---: | ---: | --- |
+| Recover local or newest pushed thread tip | 10.16 | 13.47 | ProviderTurnStartError |
+| Restored setup, synchronous, exit 0 | 124.36 | 124.01 | 120 s timeout |
+| Restored setup, synchronous, exit 1 | 123.94 | 123.74 | 120 s timeout |
+| Restored setup, asynchronous, exit 0 | 123.60 | 123.73 | 120 s timeout |
+| Preserve recreation interrupts and retries | 4.89 | 5.19 | Expected Failure, received Success |
+| Coordinate startup, cleanup-first | 5.06 | 5.20 | Expected worktree creation, zero calls. Full head file instead reported ProviderTurnStartError for this case. |
+| Coordinate startup, startup-first | 5.48 | 4.85 | Expected cleanupEntered false, received true |
+
+All 150 B5 seam markers in ten files checked against their base hunks. At the implementation commit, `git diff --stat 06782639ed...HEAD` totals 23 files, +4992/−449. Against `d1ae625124`: five files, +150/−113. Clean `git status --porcelain --untracked-files=all` before this evidence-only hand-in. No live providers, fixture re-recording, merge, push or P9 change.
+
+FORK-B5-FIX4-DONE 3e83d961a147c0a09b0b55dfd876533cd68f6902

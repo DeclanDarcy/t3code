@@ -153,7 +153,7 @@ Codex launch file v1 `sandboxMode`, `writableRoots` and `networkAccess` are vali
 - B5.12 — :4461 (base :4272) Never incidentally resume a child for a multi-agent-disabled role.
 - B5.13 — :4669 (base :4479) Identify role text without changing restart messages.
 - B5.14 — :4674 (base :4483) Leave role packet text unchanged.
-- B5.15 — :6953 (base :6746) Suppress managed async items. For each active send, issue one fixed reply fenced to its native turn.
+- B5.15 — :6953 (base :6746) Clear any buffered text and final-answer tracking for managed async items before suppression or a turn-fenced fixed reply.
 - B5.16 — :7087 (base :6848) Deny the native approval before interactive or automatic handling.
 - B5.17 — :7172 (base :6931) Deny the native approval before interactive or automatic handling.
 - B5.18 — :7247 (base :7004) Deny the native approval before interactive or automatic handling.
@@ -208,6 +208,8 @@ Codex launch file v1 `sandboxMode`, `writableRoots` and `networkAccess` are vali
 - B5.146 — :5876 (base :5680) Keep managed async deltas out of the user stream.
 - B5.147 — :6562 (base :6359) Track managed async items before deltas without treating them as final answers.
 - B5.148 — :1594 (base :1582) Deduplicate fixed-reply attempts by async item within the turn.
+- B5.149 — :7035 (base :6775) Share per-item final-answer cleanup with the stock async question path.
+- B5.150 — :7061 (base :6809) Share the same cleanup after normal message completion.
 
 ### `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`
 
@@ -267,7 +269,7 @@ Codex launch file v1 `sandboxMode`, `writableRoots` and `networkAccess` are vali
 - B5.131 — :2344 (base :2313) Budget a resumed thread with its delivery framing policy.
 - B5.132 — :2361 (base :2328) Apply the same policy when checking a fresh thread.
 - B5.133 — :2766 (base :2731) Apply the policy to delivery, including retry history.
-- B5.134 — :2820 (base :2784) Do not insert the user-message label after unframed history.
+- B5.134 — :2820 (base :2784) Mark the current packet with role and kind only after managed Claude inline history.
 
 ### `apps/server/src/orchestration-v2/ContextHandoffDelivery.ts`
 
@@ -318,4 +320,4 @@ Codex launch file v1 `sandboxMode`, `writableRoots` and `networkAccess` are vali
 ### Earlier marker moves (base → current)
 
 - `apps/server/src/orchestration-v2/ProviderSessionManager.ts`: 516 → 518, 530 → 532, 586 → 589, 625 → 631, 632 → 638.
-- `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`: 438 → 440, 947 → 949, 1314 → 1340, 1473 → 1499, 1987 → 2017, 2004 → 2034, 2348 → 2382, 2884 → 2923.
+- `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`: 438 → 440, 947 → 949, 1314 → 1340, 1473 → 1499, 1987 → 2017, 2004 → 2034, 2348 → 2382, 2884 → 2927.

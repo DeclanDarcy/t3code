@@ -6951,11 +6951,32 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             // orchestration-bridge seam
+            const untrackFinalAnswer = Ref.update(finalAnswerItemIdsByTurn, (current) => {
+              const ids = current.get(payload.turnId);
+              if (!ids?.has(payload.item.id)) return current;
+              const next = new Map(current);
+              const remaining = new Set(ids);
+              remaining.delete(payload.item.id);
+              if (remaining.size === 0) next.delete(payload.turnId);
+              else next.set(payload.turnId, remaining);
+              return next;
+            });
             const launch = launches.get(context.input.threadId);
             if (
               launch &&
               (payload.item.delivery === "async" || context.asyncMessageIds.has(payload.item.id))
             ) {
+              // Delivery can first be marked async at completion. Replace buffered text
+              // without emitting an empty item or flushing unrelated messages.
+              context.asyncMessageIds.add(payload.item.id);
+              context.retriedFinalAnswers?.delete(payload.item.id);
+              yield* agentMessageDeltas.complete({
+                turnId: payload.turnId,
+                itemId: payload.item.id,
+                finalText: "",
+                emitEmpty: false,
+              });
+              yield* untrackFinalAnswer;
               if (
                 settled ||
                 context.capacityRetryPending ||
@@ -7011,16 +7032,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 threadId: artifacts.node.threadId,
                 runtimeRequest: artifacts.request,
               });
-              yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
-                const ids = current.get(payload.turnId);
-                if (!ids?.has(payload.item.id)) return current;
-                const next = new Map(current);
-                const remaining = new Set(ids);
-                remaining.delete(payload.item.id);
-                if (remaining.size === 0) next.delete(payload.turnId);
-                else next.set(payload.turnId, remaining);
-                return next;
-              });
+              // orchestration-bridge seam
+              yield* untrackFinalAnswer;
               return;
             }
 
@@ -7045,21 +7058,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               itemId: payload.item.id,
               finalText: payload.item.text,
             });
-            yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
-              const itemIds = current.get(payload.turnId);
-              if (itemIds === undefined || !itemIds.has(payload.item.id)) {
-                return current;
-              }
-              const updated = new Map(current);
-              const remainingItemIds = new Set(itemIds);
-              remainingItemIds.delete(payload.item.id);
-              if (remainingItemIds.size === 0) {
-                updated.delete(payload.turnId);
-              } else {
-                updated.set(payload.turnId, remainingItemIds);
-              }
-              return updated;
-            });
+            // orchestration-bridge seam
+            yield* untrackFinalAnswer;
             const emitted =
               !finalAnswer ||
               completedTextsBefore.size === 0 ||

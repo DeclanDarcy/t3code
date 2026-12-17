@@ -2818,9 +2818,13 @@ export const layer: Layer.Layer<
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
           // orchestration-bridge seam
+          const packet =
+            managed && session.driver === "claudeAgent" && delivery.context !== ""
+              ? `[Current user; user_message]\n${requestText}`
+              : requestText;
           const text = slashCommand
             ? userText
-            : withInlineContext(context, requestText, unframedHistory);
+            : withInlineContext(context, packet, unframedHistory);
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
