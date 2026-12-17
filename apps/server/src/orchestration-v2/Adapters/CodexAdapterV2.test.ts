@@ -1228,93 +1228,108 @@ describe("B5 orchestration_thread_launch → CodexAdapterV2", () => {
         }).pipe(Effect.scoped, Effect.provide(roleLayer)),
     );
   }
+  const checkAsyncSend = (initialDelivery: "async" | null) => () =>
+    Effect.gen(function* () {
+      const { one, stock, valid, open, start, calls, emit, reply } = yield* scenario();
+      yield* one.write(valid);
+      const runtime = yield* open;
+      const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const terminals = yield* Queue.unbounded<void>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) => {
+          events.push(event);
+          return event.type === "turn.terminal" ? Queue.offer(terminals, undefined) : Effect.void;
+        }),
+        Effect.forkScoped,
+      );
+      for (const thread of [one, stock]) {
+        const providerThread = yield* runtime.ensureThread(start(thread));
+        yield* runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: thread.threadId,
+            providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("async-" + thread.threadId),
+            text: "packet",
+          }),
+          ...start(thread),
+        });
+      }
+      const send = Effect.fn("test.asyncSend")(function* (threadId: string, id: string) {
+        const item = {
+          type: "agentMessage",
+          delivery: "async",
+          phase: "final_answer",
+          questions: null,
+          id,
+          text: id,
+        };
+        const params = { threadId, turnId: "turn-" + threadId, item };
+        const startItem = initialDelivery === null ? { ...item, text: "", delivery: null } : item;
+        yield* emit({
+          method: "item/started",
+          params: { ...params, item: startItem, startedAtMs: 1 },
+        });
+        if (initialDelivery === null)
+          yield* emit({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId: params.turnId, itemId: id, delta: item.text },
+          });
+        yield* emit({ method: "item/completed", params: { ...params, completedAtMs: 2 } });
+        if (id === "active")
+          yield* emit({ method: "item/completed", params: { ...params, completedAtMs: 2 } });
+      });
+      const finish = Effect.fn("test.finish")(function* (threadId: string) {
+        yield* emit({
+          method: "turn/completed",
+          params: {
+            threadId,
+            turn: makeCodexReplayTurn({ id: "turn-" + threadId, status: "completed" }),
+          },
+        });
+        yield* Queue.take(terminals);
+      });
+      const before = calls.length;
+      yield* send("native-one", "active");
+      yield* finish("native-one");
+      yield* send("native-one", "late");
+      yield* send("native-stock", "stock");
+      yield* finish("native-stock");
+      assert.deepEqual(
+        calls.slice(before).map(({ method, params }) => ({ method, params })),
+        [
+          {
+            method: "turn/steer",
+            params: {
+              threadId: "native-one",
+              expectedTurnId: "turn-native-one",
+              input: [{ type: "text", text: reply }],
+            },
+          },
+        ],
+      );
+      assert.deepEqual(
+        events.flatMap((e) => (e.type === "message.updated" ? [e.message.text] : [])),
+        ["stock"],
+      );
+      assert.deepEqual(
+        events.flatMap((e) =>
+          e.type === "turn_item.updated" && e.turnItem.type === "assistant_message"
+            ? [[e.turnItem.text, e.turnItem.delivery]]
+            : [],
+        ),
+        [["stock", "async"]],
+      );
+      assert.isFalse(events.some((e) => e.type === "runtime_request.updated"));
+    }).pipe(Effect.scoped, Effect.provide(roleLayer));
+
   roleTest(
     "F13 startTurn steers once for an active async send, never for a late or unmanaged send",
-    () =>
-      Effect.gen(function* () {
-        const { one, stock, valid, open, start, calls, emit, reply } = yield* scenario();
-        yield* one.write(valid);
-        const runtime = yield* open;
-        const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
-        const terminals = yield* Queue.unbounded<void>();
-        yield* runtime.events.pipe(
-          Stream.runForEach((event) => {
-            events.push(event);
-            return event.type === "turn.terminal" ? Queue.offer(terminals, undefined) : Effect.void;
-          }),
-          Effect.forkScoped,
-        );
-        for (const thread of [one, stock]) {
-          const providerThread = yield* runtime.ensureThread(start(thread));
-          yield* runtime.startTurn({
-            ...makeCodexTestTurnInput({
-              threadId: thread.threadId,
-              providerThread,
-              now: yield* DateTime.now,
-              attemptId: RunAttemptId.make("async-" + thread.threadId),
-              text: "packet",
-            }),
-            ...start(thread),
-          });
-        }
-        const send = Effect.fn("test.asyncSend")(function* (threadId: string, id: string) {
-          const item = {
-            type: "agentMessage",
-            delivery: "async",
-            phase: "final_answer",
-            questions: null,
-            id,
-            text: id,
-          };
-          const params = { threadId, turnId: "turn-" + threadId, item };
-          yield* emit({ method: "item/started", params: { ...params, startedAtMs: 1 } });
-          yield* emit({ method: "item/completed", params: { ...params, completedAtMs: 2 } });
-          if (id === "active")
-            yield* emit({ method: "item/completed", params: { ...params, completedAtMs: 2 } });
-        });
-        const finish = Effect.fn("test.finish")(function* (threadId: string) {
-          yield* emit({
-            method: "turn/completed",
-            params: {
-              threadId,
-              turn: makeCodexReplayTurn({ id: "turn-" + threadId, status: "completed" }),
-            },
-          });
-          yield* Queue.take(terminals);
-        });
-        const before = calls.length;
-        yield* send("native-one", "active");
-        yield* finish("native-one");
-        yield* send("native-one", "late");
-        yield* send("native-stock", "stock");
-        yield* finish("native-stock");
-        assert.deepEqual(
-          calls.slice(before).map(({ method, params }) => ({ method, params })),
-          [
-            {
-              method: "turn/steer",
-              params: {
-                threadId: "native-one",
-                expectedTurnId: "turn-native-one",
-                input: [{ type: "text", text: reply }],
-              },
-            },
-          ],
-        );
-        assert.deepEqual(
-          events.flatMap((e) => (e.type === "message.updated" ? [e.message.text] : [])),
-          ["stock"],
-        );
-        assert.deepEqual(
-          events.flatMap((e) =>
-            e.type === "turn_item.updated" && e.turnItem.type === "assistant_message"
-              ? [[e.turnItem.text, e.turnItem.delivery]]
-              : [],
-          ),
-          [["stock", "async"]],
-        );
-        assert.isFalse(events.some((e) => e.type === "runtime_request.updated"));
-      }).pipe(Effect.scoped, Effect.provide(roleLayer)),
+    checkAsyncSend("async"),
+  );
+  roleTest(
+    "F15 startTurn discards buffered text for started-null-delivery-then-async-completion",
+    checkAsyncSend(null),
   );
 
   roleTest(

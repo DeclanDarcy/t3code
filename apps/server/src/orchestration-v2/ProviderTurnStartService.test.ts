@@ -530,6 +530,7 @@ function makeLocalCommandHarness(input: {
   readonly text: string;
   readonly managed?: boolean;
   readonly historyDriver?: "codex" | "claudeAgent" | "antigravity";
+  readonly noHistory?: boolean;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
@@ -1041,7 +1042,7 @@ function makeLocalCommandHarness(input: {
     };
   }
   const previousTurnId = ProviderTurnId.make("previous-provider-turn");
-  if (input.historyDriver) {
+  if (input.historyDriver && !input.noHistory) {
     projection = {
       ...projection,
       contextHandoffs: [
@@ -2303,7 +2304,7 @@ effectIt.effect.each([true, false])(
 );
 
 effectIt.effect.each(["codex", "claudeAgent"] as const)(
-  "F11 ProviderTurnStartService.start sends only historical items and provenance to managed %s",
+  "F11 F14 ProviderTurnStartService.start sends only historical items and provenance to managed %s",
   (historyDriver) =>
     Effect.gen(function* () {
       const harness = makeLocalCommandHarness({ text: "New packet", managed: true, historyDriver });
@@ -2322,8 +2323,23 @@ effectIt.effect.each(["codex", "claudeAgent"] as const)(
         ]);
         expect(packet).toBe("New packet");
       } else {
-        expect(packet).toBe([user, error, "New packet"].join("\n\n"));
+        expect(packet).toBe([user, error, "[Current user; user_message]\nNew packet"].join("\n\n"));
       }
+    }),
+);
+
+effectIt.effect(
+  "F14 ProviderTurnStartService.start leaves a managed Claude packet alone without history",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "New packet",
+        managed: true,
+        historyDriver: "claudeAgent",
+        noHistory: true,
+      });
+      yield* harness.start;
+      expect(harness.startTurn.mock.calls[0]?.[0].message.text).toBe("New packet");
     }),
 );
 
