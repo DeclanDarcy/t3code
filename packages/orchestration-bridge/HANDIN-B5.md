@@ -1,6 +1,6 @@
 # Fork B5
 
-The original hand-in below describes `65e2ffb7d1`. [Fix round 1](#fix-round-1) records F1–F6; [Fix round 2](#fix-round-2) records F7–F9. [Fix round 3](#fix-round-3) records F10–F13 and the live-trace rulings. [Fix round 4](#fix-round-4) records F14–F15 and the full turn-start result.
+The original hand-in below describes `65e2ffb7d1`. [Fix round 1](#fix-round-1) records F1–F6; [Fix round 2](#fix-round-2) records F7–F9. [Fix round 3](#fix-round-3) records F10–F13 and the live-trace rulings. [Fix round 4](#fix-round-4) records F14–F15 and the full turn-start result. [Fix round 5](#fix-round-5) records F16–F18 and the restart-note deviation.
 
 Base verified: `o-fork-b5` at `06782639edf63f61b5bb1552d7a78918545689e8`.
 
@@ -998,7 +998,7 @@ Implementation `3e83d961a147c0a09b0b55dfd876533cd68f6902` on `o-fork-b5`, fast-f
 ### Changes and entry points
 
 - **F14 / RQ1.** Without a label the current packet followed an arbitrary last history item, including a refusal, separated only by blank lines. The formatter at `handoffBudget.ts:201` supports historical items only. Under the OPO ruling in `o-fork-b5/QUESTIONS-FR4.md`, B5.134 (`ProviderTurnStartService.ts:2820`) uses exactly `history\n\n[Current user; user_message]\npacket` for managed Claude with inline history. The label carries no IDs or instructions. No SDK block split. No history means no change. The Codex injection path, Neon and stock framing are unchanged. Tests at `ProviderTurnStartService.test.ts:2307,2332` exercise the first prompt and the no-history control.
-- **F15 / RQ2.** A managed item starting with null delivery was tracked as a possible final answer. Its deltas entered the coalescer, then an async completion skipped normal completion and left the buffer for terminal flush. B5.15 (`Adapters/CodexAdapterV2.ts:6953`) records the async ID and completes only that buffer with an explicit empty replacement and emission disabled before any early return or steer. The former final-answer ID is removed; B5.149–150 (:7035,7061) share the same per-item cleanup with the existing stock paths. This discards buffered data; it cannot retract a delta already published before Codex identified the item as async. T13 observed async classification at start on 0.177.4; the late-classification case is synthetic.
+- **F15 / RQ2.** A managed item starting with null delivery was tracked as a possible final answer. Its deltas entered the coalescer, then an async completion skipped normal completion and left the buffer for terminal flush. B5.15 (`Adapters/CodexAdapterV2.ts:6953`) records the async ID and completes only that buffer with an explicit empty replacement and emission disabled before any early return or steer. The former final-answer ID is removed; B5.149–150 (:7035,7061) share the same per-item cleanup with the existing stock paths. This cleared buffered text but left an already published partial running. The existing discarded-update path can retract it; F17 below applies that path to a single item. T13 observed async classification at start on 0.177.4; the late-classification case is synthetic.
 - **F15 test.** `CodexAdapterV2.test.ts:1231,1331` uses `startTurn`, null delivery at start, a delta and an async completion. The extra managed message at base was `active` beside `stock`. At head only the stock message and its async assistant item appear. The one turn-fenced fixed-reply steer remains; no extra steer on a duplicate or late send, no new turn or user-input request.
 
 ### Verification
@@ -1040,3 +1040,69 @@ All seven failed alone on both revisions, with the same isolated symptoms (head 
 All 150 B5 seam markers in ten files checked against their base hunks. At the implementation commit, `git diff --stat 06782639ed...HEAD` totals 23 files, +4992/−449. Against `d1ae625124`: five files, +150/−113. Clean `git status --porcelain --untracked-files=all` before this evidence-only hand-in. No live providers, fixture re-recording, merge, push or P9 change.
 
 FORK-B5-FIX4-DONE 3e83d961a147c0a09b0b55dfd876533cd68f6902
+
+## Fix round 5
+
+Implementation `c6ddcc72c873fb5885e7b0e34be3bbd743bcc9f8` on `o-fork-b5`. Fast-forwarded to `dd0341e6f4` before edits (same tree as `5541c7d336`). The OPO's `o-fork-b5/QUESTIONS-FR5.md` settles F17 and revises F18 under the advisor's interim decision of 2026-12-17. That decision is reversible by the owner, not a quotation from the owner.
+
+### Changes and entry points
+
+- **F16 / R6.3–4.** A hooks-only folder appears as a disabled project layer with empty config. The OPO's live trace showed that full-access start trusted it, not that the hook actually ran. This is config isolation, not the accepted read/search residual. B5.113 (`Adapters/CodexAdapterV2.ts:2665,2678`) now refuses every reported project layer, even disabled, trusted or empty, with `Orchestration launch check: Codex project config present: <dotCodexFolder>`. There is no request after discovery. The no-layer path remains admitted, and other-layer and effective role-server collisions remain refused. `CodexAdapterV2.test.ts:1174` exercises `ensureThread` through the native client. Both empty cases reached skills/start before the fix; three nonempty cases already refused but lacked the folder-specific reason.
+- **F17 / RP1.** A managed item can be marked async only at completion. If the first 50 ms flush already published text, F15 cleared the remaining buffer but left a running item and node visible. B5.148 and B5.151 (`CodexAdapterV2.ts:1594,4956`) track actual publication, not item start, buffer presence or the latest dirty flag. B5.15 (:6960) calls the single-item discard before steering or returning. B5.152–155 (`ProviderTextDeltaCoalescer.ts:27,66,77,166`, scope granted) check publication under the same lock as flush, and remove just the requested turn/item pair. A published partial gets one completed discarded update: the original node and item become cancelled, text empty, no `message.updated`. Unpublished text disappears without creating an item. Retraction clears the visible item; it does not prevent earlier transient visibility.
+- **F17 evidence.** `CodexAdapterV2.test.ts:1414` drives `startTurn` with null delivery, a delta, 60 ms of test time, a second delta, async completion and a duplicate. A notification barrier after the adapter's handler ensures that the timer has been scheduled. Base kept the running partial, head cancels it and still issues exactly one fixed-reply steer. The unchanged F15 behaviour (:1410) and stock delivery are controls. The coalescer test (:132) repeats discard and verifies that another buffered item in the turn still completes intact.
+- **F18 / RP2.** B5.156 and B5.134 (`ProviderTurnStartService.ts:2801,2827`) put the retained note(s) first only for managed Claude with inline history: note, history, `[Current user; user_message]`, packet. No new label or prose. Codex receives history separately via `inject_items` and retains the note in turn text. `ProviderTurnStartService.test.ts:2352` drives the failed-run/interrupted-turn condition through start, with controls for Codex injection, managed Claude without history, unmanaged Claude and Neon.
+
+### E4 deviation — restart notes retained
+
+The advisor's interim decision keeps the T3-authored restart note **in every case**. It is the only notice in two reachable cases: server-failure interruption on native reuse, and background cancellation after a completed run. They cannot be cheaply separated from cases where other evidence is delivered. The status in `handoffBudget.ts:201–202` and run status from `ContextHandoffService.ts:590–617` help only when an appropriate item is rendered, selected and actually delivered.
+
+| Case in `RestartBackgroundNote.ts` | Managed reachability | Visibility and disposition |
+| --- | --- | --- |
+| Previous failed run's turn interrupted by T3 (:244–267) | Claude and Codex; see abandoned-turn recovery in `ProviderTurnStartService.ts:1229–1285`. | A selected item may show interrupted status or failed run status. On native reuse an already accepted prompt counts as delivered even after interruption (`contracts/src/orchestrationV2.ts:1490`). No missed-run history is required (:1709–1762). Claude can attribute it to user rejection. The note preserves the server-failure explanation. |
+| Cancelled work, server restart or provider exit (:44–153,574–647) | Both: Codex shell when enabled, dynamic tools on both. T3 records command, monitor, task and subagent work. Managed Claude excludes shell, Monitor and Agent but Read/Grep/Glob can be dynamic tools. A persistent tool input can be classified as monitor; no managed monitor observed live. Native subagents are disabled. | A selected cancelled command can show status. A completed run's label does not show subsequent cancellation; dynamic tools are not rendered and roster tasks need not have a historical item. The note can be the only record delivered to the role. Sources: `ProviderRuntimeRecoveryService.ts:868–889,942–952,990–1009` and `ProviderSessionManager.ts:1252–1295,1516–1574`. |
+| Stop disposed delegated tasks (:156–242) | Not reachable through the managed role tool set. The predicate specifically requires interrupted, disposed **app-owned** children, not just native subagents. Roles lack T3/direct delegation tools (E3); Claude denies Agent and Codex also disables multi-agent. The predicate itself is not a tag check. | No role-generated cohort identified. Existing notice retained if such state is present. |
+| Separate continuation message (:517–572) | Conditional on settings and source eligibility for restart or provider exit; `RestartContinuation.ts:260–278,321–360`. | Can itself carry the cancelled-work text, not guaranteed for every loss. It is a separate packet, not the turn-start append, and remains out of scope and unchanged. |
+
+`RESUME_PROMPT` (“Continue where you left off.”) is T3-written, not new user input. It remains the packet for a prompted empty resume and keeps the current-user label when preceded by managed Claude inline history (`ProviderTurnStartService.ts:369,2825–2830`).
+
+### Verification
+
+Windows, Node 26.14.0, isolated offline testkit profile. Red tests ran before the respective code edits on the tree shared by `5541c7d336` and `dd0341e6f4`. Counts below are passed / failed / skipped or filtered; wall seconds. `vp test run --maxWorkers=1 --no-cache --reporter=json`.
+
+- F18: 4/1/66 (21.01 s, exit 1), only managed Claude with history red; final F11/F14/F18 selection 11/0/60 (5.40 s, exit 0).
+- Initial Codex selection 5/6/221 (12.36 s, exit 1): five project-layer assertions red. The first F17 attempt advanced time before the delta was buffered, so that failure was not evidence of RP1. After adding the deterministic barrier, F17 alone on base produced the running item but no cancellation (0/1/231, 3.54 s, exit 1). F16 with config controls passed 10/0/222 (4.22 s, exit 0); final combined F16/F17 selection including F13/F15 controls passed 12/0/221 (8.32 s, exit 0).
+
+| Check | Result | Seconds | Exit |
+| --- | --- | ---: | ---: |
+| Lint (three packages) | 1,793 files, 0 errors, 10 warnings outside edits | 5.94 | 0 |
+| Typechecks: bridge / provider-core / server including scripts | clean | 1.41 / 2.19 / 11.72 | 0 each |
+| Bridge | 18/0/0 | 16.41 | 0 |
+| Handoff budget and service | 24/0/0 | 2.63 | 0 |
+| Codex adapter and coalescer | 233/0/0 | 36.96 | 0 |
+| Claude adapter | 346/2/0 | 24.16 | 1 |
+| Full turn-start file | 64/7/0 | 365.89 | 1 |
+| Codex replay | 28/0/0 | 124.67 | 0 |
+| Neon (TF8 file) | 117/0/0 | 360.68 | 0 |
+
+### Isolated failure comparisons
+
+Each failed case was run alone, one worker and one selected test per invocation, on the implementation and a separate `5541c7d336` archive. All 21 TypeScript paths changed since `06782639ed` were checked against the base Git blobs. The other two changes were documentation. Wall seconds; head and base are independent runs.
+
+| Case | Head | Base | Observed in isolation |
+| --- | ---: | ---: | --- |
+| Claude: fork after workspace change | 5.01 | 7.25 | Received `/workspace`, expected `C:\workspace` |
+| Claude: version change | 4.77 | 4.38 | Windows symlink EPERM |
+| Turn start: recover local or newest pushed thread tip | 7.01 | 7.65 | ProviderTurnStartError |
+| Restored setup, synchronous, exit 0 | 124.26 | 123.98 | 120 s timeout |
+| Restored setup, synchronous, exit 1 | 123.25 | 123.25 | 120 s timeout |
+| Restored setup, asynchronous, exit 0 | 123.25 | 122.93 | 120 s timeout |
+| Recreation interrupts/retries | 3.39 | 3.18 | Expected Failure, received Success |
+| Cleanup-first | 3.39 | 3.04 | Head ProviderTurnStartError; base expected worktree creation but saw no call |
+| Cleanup-first, second comparison | 3.68 | 3.19 | Both saw no worktree creation call, also the full head file's symptom |
+| Startup-first | 3.60 | 3.39 | Expected cleanupEntered false, received true |
+
+Every isolated run exited 1 and selected exactly one test. Counts: Claude 0/1/347 on both revisions; turn start 0/1/70 at head, 0/1/65 at base. All nine failures also occurred at base, with the cleanup-first distinction above. The underlying causes of the turn-start failures are unknown. The scratch archive was restored and verified.
+
+All 156 B5 markers in eleven files verified against base hunks. At the implementation commit, `git diff --stat 06782639ed...HEAD`: 24 files, +5216/−450; against `dd0341e6f4`: six files, +403/−230. `git status --porcelain --untracked-files=all` was empty before this evidence-only hand-in. No live instance or provider, fixture re-recording, push, merge to main or P9 change. Live qualification stays with the OPO.
+
+FORK-B5-FIX5-DONE c6ddcc72c873fb5885e7b0e34be3bbd743bcc9f8
