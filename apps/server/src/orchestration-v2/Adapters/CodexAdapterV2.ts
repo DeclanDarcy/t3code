@@ -1,3 +1,4 @@
+import * as NodeFsP10Spike2 from "node:fs";
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
@@ -189,6 +190,26 @@ const CODEX_PROVIDER = ProviderDriverKind.make("codex");
 const CODEX_CAPACITY_MAX_RETRIES = 5;
 // How long Stop waits for Codex to end the turn before the user is offered Force stop.
 const CODEX_STOP_CONFIRM_TIMEOUT_MS = 10_000;
+
+// P10 SPIKE (temporary, never merged): provider overrides from D:\orch-p10\p10\case.json.
+const p10SpikeCase = (key: string): any => {
+  try {
+    return JSON.parse(NodeFsP10Spike2.readFileSync("D:\\orch-p10\\p10\\case.json", "utf8"))[key];
+  } catch {
+    return undefined;
+  }
+};
+const p10SpikeLog = (entry: Record<string, unknown>) => {
+  try {
+    NodeFsP10Spike2.appendFileSync(
+      "D:\\orch-p10\\p10\\log.jsonl",
+      `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`,
+    );
+  } catch {
+    // probe logging only
+  }
+};
+
 export const CODEX_DRIVER_KIND = CODEX_PROVIDER;
 export const CODEX_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CODEX_DRIVER_KIND);
 
@@ -1073,8 +1094,10 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
-    const additionalContext =
-      t3Context === undefined &&
+    const p10CodexTurn = p10SpikeCase("codex") ?? {};
+    const additionalContext = p10CodexTurn.turnContext !== undefined
+      ? (p10CodexTurn.turnContext as typeof t3Context)
+      : t3Context === undefined &&
       workspaceContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
@@ -1873,9 +1896,11 @@ function codexThreadRuntimeParams(input: {
             omit_tools_from: ["code_mode", "deferred"],
           },
         };
-  return {
+  const p10Codex = p10SpikeCase("codex") ?? {};
+  const p10Result = {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
+    ...(p10Codex.threadStart ?? {}),
     config: {
       ...CODEX_THREAD_CONFIG,
       ...(input.reasoningEffort === undefined
@@ -1907,8 +1932,11 @@ function codexThreadRuntimeParams(input: {
               config: tools.disabledSkills.map((name) => ({ name, enabled: false })),
             },
           }),
+      ...(p10Codex.config ?? {}),
     },
   };
+  p10SpikeLog({ kind: "codex-thread-start", case: p10Codex, config: p10Result.config });
+  return p10Result;
 }
 
 /** The user's MCP servers as `mcp_servers.<name>` keys, which leave other servers alone. */

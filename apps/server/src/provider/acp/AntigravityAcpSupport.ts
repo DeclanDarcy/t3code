@@ -763,7 +763,16 @@ const terminalProfileMcpStatuses = new Set([
 export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravityProfileMcpServers")(
   function* (profileDirectory: string, logFile: string) {
     const fs = yield* FileSystem.FileSystem;
-    const names = yield* readAntigravityProfileMcpNames(profileDirectory);
+    const names = [...(yield* readAntigravityProfileMcpNames(profileDirectory))];
+    // P10 SPIKE: extra server names to wait for (workspace / plugin servers).
+    let p10Wait: string[] = [];
+    try {
+      p10Wait = JSON.parse(NodeFsP10.readFileSync(`${P10_DIR}\\case.json`, "utf8")).waitNames ?? [];
+    } catch {
+      p10Wait = [];
+    }
+    names.push(...p10Wait);
+    let p10States: unknown = null;
     if (names.length === 0) return;
 
     const log = yield* fs.readFileString(logFile).pipe(Effect.option);
@@ -785,6 +794,7 @@ export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravity
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.flatMap(HttpClientResponse.schemaBodyJson(AntigravityMcpStates)),
       Effect.map(({ states = [] }) => {
+        p10States = states;
         const complete = new Set(
           states
             .filter(({ status }) => terminalProfileMcpStatuses.has(status))
@@ -801,5 +811,6 @@ export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravity
       Effect.provideService(HttpClient.TracerPropagationEnabled, false),
       Effect.provide(FetchHttpClient.layer),
     );
+    p10Log({ kind: "mcp-states", port, waitedFor: names, states: p10States });
   },
 );

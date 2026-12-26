@@ -19,6 +19,7 @@ import * as AcpErrors from "effect-acp/errors";
 
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import * as NodeFsP10Spike from "node:fs";
 import {
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
@@ -576,6 +577,16 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   return profile;
 });
 
+// P10 SPIKE (temporary, never merged): custom-agent spike options from D:\\orch-p10\\p10\\case.json.
+const p10Spike = (): { agent?: string; agyEnv?: Record<string, string> } => {
+  try {
+    const cfg = JSON.parse(NodeFsP10Spike.readFileSync("D:\\orch-p10\\p10\\case.json", "utf8"));
+    return { agent: cfg.agent, agyEnv: cfg.agyEnv };
+  } catch {
+    return {};
+  }
+};
+
 export function buildAntigravityAcpSpawnInput(input: {
   readonly installation: { readonly executablePath: string };
   readonly profile: AntigravityProfile;
@@ -594,13 +605,17 @@ export function buildAntigravityAcpSpawnInput(input: {
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
       ...(input.logFile === undefined ? [] : ["--log-file", input.logFile]),
+      ...(p10Spike().agent === undefined ? [] : ["--agent", String(p10Spike().agent)]),
     ],
     cwd: input.cwd,
-    env: antigravityEnvironment(
-      input.profile,
-      input.baseEnv ?? process.env,
-      input.auth ?? ANTIGRAVITY_PERSONAL_AUTH,
-    ),
+    env: {
+      ...antigravityEnvironment(
+        input.profile,
+        input.baseEnv ?? process.env,
+        input.auth ?? ANTIGRAVITY_PERSONAL_AUTH,
+      ),
+      ...((p10Spike().agyEnv ?? {}) as Record<string, string>),
+    },
     extendEnv: false,
   };
 }

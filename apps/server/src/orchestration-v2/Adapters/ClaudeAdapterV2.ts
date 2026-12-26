@@ -1,3 +1,4 @@
+import * as NodeFsP10Spike2 from "node:fs";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
   compactDynamicToolOutput,
@@ -275,6 +276,58 @@ import {
   makeSubagentConversationArtifacts,
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
+
+
+// P10 SPIKE (temporary, never merged): provider overrides from D:\orch-p10\p10\case.json.
+const p10SpikeCase = (key: string): any => {
+  try {
+    return JSON.parse(NodeFsP10Spike2.readFileSync("D:\\orch-p10\\p10\\case.json", "utf8"))[key];
+  } catch {
+    return undefined;
+  }
+};
+const p10SpikeLog = (entry: Record<string, unknown>) => {
+  try {
+    NodeFsP10Spike2.appendFileSync(
+      "D:\\orch-p10\\p10\\log.jsonl",
+      `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`,
+    );
+  } catch {
+    // probe logging only
+  }
+};
+
+const p10ClaudeOptions = (options: any): any => {
+  const cfg = p10SpikeCase("claude");
+  if (cfg === undefined) return options;
+  const out: any = { ...options };
+  for (const key of ["tools", "allowedTools", "disallowedTools", "settingSources", "agents"]) {
+    if (cfg[key] !== undefined) out[key] = cfg[key];
+  }
+  if (cfg.systemPrompt !== undefined) out.systemPrompt = cfg.systemPrompt;
+  if (cfg.dropCanUseTool === true) delete out.canUseTool;
+  if (cfg.extra !== undefined) Object.assign(out, cfg.extra);
+  if (cfg.env !== undefined) out.env = { ...(out.env ?? process.env), ...cfg.env };
+  if (cfg.hook !== undefined) {
+    const deny = new Set<string>(cfg.hook.deny ?? []);
+    const hook = async (input: any) => {
+      p10SpikeLog({ kind: "claude-hook", event: input.hook_event_name, tool: input.tool_name, agentId: input.agent_id ?? null, agentType: input.agent_type ?? null });
+      return deny.has(input.tool_name)
+        ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "P10_HOOK_DENY_4242" } }
+        : {};
+    };
+    out.hooks = { ...(out.hooks ?? {}), PreToolUse: [...(out.hooks?.PreToolUse ?? []), { hooks: [hook] }] };
+  }
+  p10SpikeLog({
+    kind: "claude-options",
+    case: cfg,
+    tools: out.tools, allowedTools: out.allowedTools, disallowedTools: out.disallowedTools,
+    settingSources: out.settingSources ?? "(unset)", hasCanUseTool: out.canUseTool !== undefined,
+    systemPrompt: typeof out.systemPrompt === "string" ? out.systemPrompt : { ...out.systemPrompt, append: String(out.systemPrompt?.append ?? "").slice(0, 400) },
+    mcpServers: Object.keys(out.mcpServers ?? {}),
+  });
+  return out;
+};
 
 export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
 /** The query exited before the turn attached, so the prompt was never offered. */
@@ -2015,7 +2068,7 @@ export const layerQueryRunner: Layer.Layer<
             withoutClaudeCanUseToolShadowedWarning(() =>
               query({
                 prompt,
-                options: { ...options, spawnClaudeCodeProcess },
+                options: { ...p10ClaudeOptions(options), spawnClaudeCodeProcess },
               }),
             ),
           catch: (cause) => queryRunnerError(cause, "query"),

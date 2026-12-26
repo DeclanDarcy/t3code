@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFsP10Acp from "node:fs";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -2542,6 +2543,24 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         );
         sessionId = created.sessionId;
         sessionSetupResult = created;
+        // P10 SPIKE (temporary, never merged): reopen with session/load to test #1603's merge.
+        let p10LoadAfterNew = false;
+        try {
+          p10LoadAfterNew =
+            JSON.parse(NodeFsP10Acp.readFileSync("D:\\orch-p10\\p10\\case.json", "utf8"))
+              .loadAfterNew === true;
+        } catch {
+          p10LoadAfterNew = false;
+        }
+        if (p10LoadAfterNew) {
+          const loadPayload = {
+            sessionId,
+            cwd: options.cwd,
+            ...additionalDirectories,
+            mcpServers: sessionMcpServers(initializeResult),
+          } satisfies EffectAcpSchema.LoadSessionRequest;
+          sessionSetupResult = yield* runLoadSessionWithReplayIdle(loadPayload, initializeResult);
+        }
       }
 
       return { sessionId, sessionSetupResult };
